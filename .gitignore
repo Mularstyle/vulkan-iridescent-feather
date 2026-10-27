@@ -1,0 +1,22 @@
+# Local environments and generated output
+/.venv/
+/.local/
+/build/
+/out/
+/generated/
+/.vs/
+/CMakeUserPresets.json
+*.rdc
+__pycache__/
+*.pyc
+
+# Local AI context and machine-specific working notes
+/AGENTS.md
+/PROJECT.md
+/DECISIONS.md
+/TOOLS.md
+
+# Secrets
+.env
+.env.*
+!.env.example

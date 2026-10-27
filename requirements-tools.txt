@@ -1,0 +1,2 @@
+# Offline perceptual evaluation; official package: https://github.com/NVlabs/flip
+flip-evaluator==1.7
