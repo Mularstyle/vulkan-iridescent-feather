@@ -106,6 +106,8 @@ python -m venv .venv
 # Other wavelength grids (cmf, gauss, optimized), then compare runs at equal N
 & .\scripts\Evaluate.ps1 -Grid optimized -Output results\optimized
 .\.venv\Scripts\python.exe scripts\compare_grids.py uniform=results\eval\metrics.csv optimized=results\optimized\eval\metrics.csv --out results\grids
+# Colour and reflectance peak vs viewing angle for the default and species materials (CPU model, no GPU)
+.\.venv\Scripts\python.exe scripts\angle_sweep.py results\angle_sweep
 ```
 
 `scripts/eval.py` writes `results/eval/results.md` (table), `metrics.csv`, `summary.json` (all settings and versions), tone-mapped images, error heatmaps, FLIP error maps, a close-up crop and three plots (RMSE vs samples, time vs samples, RMSE vs time).
