@@ -87,7 +87,7 @@ public:
         glfwReady_ = true;
         if (!glfwVulkanSupported()) throw std::runtime_error("Vulkan loader/driver is unavailable");
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-        benchmark_ = !options_.benchmarkDir.empty();
+        benchmark_ = !options_.benchmarkDir.empty() || !options_.recordPath.empty(); // both run offscreen
         if (benchmark_) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE); // offscreen: window only provides a surface for device selection
         window_ = glfwCreateWindow(options_.width, options_.height, "Vulkan Iridescent Feather", nullptr, nullptr);
         if (!window_) throw std::runtime_error("Window creation failed");
@@ -191,6 +191,7 @@ public:
     }
 
     void run() {
+        if (!options_.recordPath.empty()) { runRecord(); return; }
         if (benchmark_) { runBenchmark(); return; }
         bool resizedOnce = false, minimizedOnce = false, restored = false;
         double minimizedAt = 0.;
@@ -281,6 +282,7 @@ private:
         camDistance_ = length(d);
         camPitch_ = std::asin(d.y / camDistance_);
         camYaw_ = std::atan2(d.z, d.x);
+        turntableYaw0_ = camYaw_;
     }
     void rotateCamera(double dxPixels, double dyPixels) {
         constexpr double kRadPerPixel = 0.005;
@@ -296,7 +298,17 @@ private:
         cam.eye = cam.target + Vec3{c * std::cos(camYaw_), std::sin(camPitch_), c * std::sin(camYaw_)} * camDistance_;
         return cam;
     }
+    // Turntable: yaw turns 2 pi over the period; pitch swings 70..25 deg twice per turn, so the view angle to the
+    // feather normal changes and the film colour sweeps. Driven by the frame index so a recording is reproducible.
+    void applyTurntable() {
+        constexpr double kPi = 3.14159265358979, kDeg = kPi / 180.0;
+        const std::uint32_t period = options_.frames != 0 ? options_.frames : 720;
+        const double t = static_cast<double>(presented_ % period) / period; // [0, 1) of one turn
+        camYaw_ = turntableYaw0_ + 2.0 * kPi * t;
+        camPitch_ = (47.5 + 22.5 * std::cos(4.0 * kPi * t)) * kDeg;
+    }
     FeatherPush displayPush() {
+        if (options_.turntable) applyTurntable();
         const auto& config = featherPass_.config(samples_);
         FeatherPush push = featherPass_.makePush(swapchain_.extent, config, true, kDisplayExposure, orbitCamera());
         const double now = glfwGetTime();
@@ -613,6 +625,34 @@ private:
         std::ofstream(dir / "gpu_timings.json") << json.str();
         std::cout << "Wrote " << (dir / "gpu_timings.json").string() << '\n';
     }
+    // Offscreen turntable for a demo video: same display push as the window (exposure + clamp to [0,1], linear),
+    // sRGB OETF applied here (the swapchain does it in window mode), 8 bits per channel, frames appended to one file:
+    //   ffmpeg -f rawvideo -pix_fmt rgb24 -s WxH -framerate 60 -i FILE.rgb out.mp4
+    void runRecord() {
+        const VkExtent2D extent{static_cast<std::uint32_t>(options_.width), static_cast<std::uint32_t>(options_.height)};
+        createOffscreen(extent);
+        std::ofstream out(options_.recordPath, std::ios::binary);
+        if (!out) throw std::runtime_error("Cannot open " + options_.recordPath);
+        const std::size_t pixels = static_cast<std::size_t>(extent.width) * extent.height;
+        std::vector<unsigned char> frame(pixels * 3);
+        auto encode = [](float v) {
+            const double c = std::clamp(static_cast<double>(v), 0.0, 1.0);
+            const double s = c <= 0.0031308 ? 12.92 * c : 1.055 * std::pow(c, 1.0 / 2.4) - 0.055;
+            return static_cast<unsigned char>(std::lround(s * 255.0));
+        };
+        for (presented_ = 0; presented_ < options_.frames; ++presented_) {
+            applyTurntable();
+            const FeatherPush push = featherPass_.makePush(extent, featherPass_.config(samples_), true, kDisplayExposure, orbitCamera());
+            recordOffscreen(extent, push, true);
+            submitAndTime();
+            const float* src = static_cast<const float*>(readback_.mapped);
+            for (std::size_t p = 0; p < pixels; ++p)
+                for (int ch = 0; ch < 3; ++ch) frame[p * 3 + ch] = encode(src[p * 4 + ch]);
+            out.write(reinterpret_cast<const char*>(frame.data()), static_cast<std::streamsize>(frame.size()));
+        }
+        std::cout << "Recorded " << presented_ << " frames " << extent.width << 'x' << extent.height << " rgb24 -> "
+                  << options_.recordPath << '\n';
+    }
     void cleanup() noexcept {
         if (device_.device) {
             vkDeviceWaitIdle(device_.device);
@@ -643,6 +683,7 @@ private:
     bool dragging_ = false;
     double lastCursorX_ = 0.0, lastCursorY_ = 0.0;
     double camYaw_ = 0.0, camPitch_ = 0.0, camDistance_ = 1.0; // orbit camera state [rad, rad, feather units]
+    double turntableYaw0_ = 0.0;                                // yaw at turntable start [rad] (the reset view)
     FeatherPass featherPass_;
     bool pipelineStatistics_ = false; // VK_KHR_pipeline_executable_properties enabled
     VkQueryPool queries_{};

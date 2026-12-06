@@ -11,6 +11,7 @@ Options parseOptions(std::span<const std::string_view> args) {
         else if (flag == "--validation") options.validation = true;
         else if (flag == "--no-validation") options.validation = false;
         else if (flag == "--exercise-window") options.exerciseWindow = true;
+        else if (flag == "--turntable") options.turntable = true;
         else if (flag == "--model") {
             if (++i == args.size()) throw std::invalid_argument("Missing value for --model");
             if (args[i] == "airy") options.multilayer = false;
@@ -29,10 +30,11 @@ Options parseOptions(std::span<const std::string_view> args) {
             options.grid = std::string(args[i]);
         }
         else if (flag == "--frames" || flag == "--width" || flag == "--height" || flag == "--gpu-name" ||
-                 flag == "--benchmark" || flag == "--warmup" || flag == "--samples") {
+                 flag == "--benchmark" || flag == "--record" || flag == "--warmup" || flag == "--samples") {
             if (++i == args.size() || args[i].empty()) throw std::invalid_argument("Missing value for " + std::string(flag));
             if (flag == "--gpu-name") { options.gpuName = args[i]; continue; }
             if (flag == "--benchmark") { options.benchmarkDir = args[i]; continue; }
+            if (flag == "--record") { options.recordPath = args[i]; options.turntable = true; continue; }
             std::uint32_t number = 0;
             const auto text = args[i];
             const auto result = std::from_chars(text.data(), text.data() + text.size(), number);

@@ -17,6 +17,8 @@ struct Options {
     std::string grid = "uniform"; // --grid uniform|cmf|gauss|optimized: wavelength set for N = 4..50 (see core/spectral.hpp)
     bool validation = true;
     bool exerciseWindow = false;
+    bool turntable = false;     // --turntable: camera makes one full yaw turn over --frames (default 720) for recording
+    std::string recordPath;     // --record FILE: offscreen turntable, raw 8-bit sRGB RGB frames (rgb24) appended to FILE
     bool help = false;
     std::string gpuName;
 };
