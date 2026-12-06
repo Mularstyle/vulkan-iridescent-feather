@@ -1,0 +1,94 @@
+// feather-reference: renders the fixed evaluation scene on the CPU in double precision.
+//   --samples 0 (default) : dense numerical reference, 401 nodes 380..780 nm, trapezoid rule
+//   --samples N           : N-sample midpoint grid (same grid the GPU uses; for shader cross-checks)
+// Output: linear sRGB PFM (before tone mapping) + a small JSON manifest next to it.
+#include "core/pfm.hpp"
+#include "core/scene.hpp"
+#include "core/spectral.hpp"
+#include <charconv>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+
+namespace {
+int parseInt(std::string_view text, int lo, int hi, const char* name) {
+    int value = 0;
+    const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (ec != std::errc{} || ptr != text.data() + text.size() || value < lo || value > hi)
+        throw std::invalid_argument(std::string("Invalid ") + name + ": " + std::string(text));
+    return value;
+}
+void usage() {
+    std::cout << "Usage: feather-reference --out <file.pfm> [--width 1920] [--height 1080] [--samples 0|N] [--threads T]\n";
+}
+}
+
+int main(int argc, char** argv) {
+    try {
+        std::filesystem::path outPath;
+        int width = 1920, height = 1080, samples = 0;
+        int threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+        for (int i = 1; i < argc; ++i) {
+            const std::string_view arg = argv[i];
+            auto value = [&]() -> std::string_view {
+                if (i + 1 >= argc) throw std::invalid_argument(std::string("Missing value for ") + std::string(arg));
+                return argv[++i];
+            };
+            if (arg == "--out") outPath = std::filesystem::path(std::string(value()));
+            else if (arg == "--width") width = parseInt(value(), 1, 8192, "width");
+            else if (arg == "--height") height = parseInt(value(), 1, 8192, "height");
+            else if (arg == "--samples") samples = parseInt(value(), 0, 4096, "samples");
+            else if (arg == "--threads") threads = parseInt(value(), 1, 256, "threads");
+            else if (arg == "--help") { usage(); return 0; }
+            else throw std::invalid_argument("Unknown argument: " + std::string(arg));
+        }
+        if (outPath.empty()) { usage(); return 2; }
+        if (outPath.has_parent_path()) std::filesystem::create_directories(outPath.parent_path());
+
+        const feather::Scene scene = feather::defaultScene();
+        const feather::SpectralGrid grid = samples == 0 ? feather::makeDenseGrid() : feather::makeMidpointGrid(samples);
+        const feather::SpectralBasis basis = feather::makeSpectralBasis(grid);
+        const auto start = std::chrono::steady_clock::now();
+        const feather::Image image = feather::renderImage(scene, basis, width, height, static_cast<unsigned>(threads));
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        feather::writePfm(outPath, image);
+
+        const auto& m = scene.material;
+        std::ofstream manifest(std::filesystem::path(outPath).replace_extension(".json"));
+        manifest << "{\n"
+                 << "  \"generator\": \"feather-reference\",\n"
+                 << "  \"mode\": \"" << (samples == 0 ? "dense-trapezoid" : "midpoint") << "\",\n"
+                 << "  \"spectral_samples\": " << grid.lambdaNm.size() << ",\n"
+                 << "  \"lambda_range_nm\": [380, 780],\n"
+                 << "  \"cmf\": \"CIE 1931 2deg, Wyman-Sloan-Shirley 2013 multi-lobe fit\",\n"
+                 << "  \"illuminant\": \"E (flat), white-balanced to linear sRGB (1,1,1)\",\n"
+                 << "  \"width\": " << width << ", \"height\": " << height << ",\n"
+                 << "  \"film\": {\"n_film\": " << m.film.filmIndex << ", \"thickness_nm\": " << m.film.thicknessNm
+                 << ", \"n_base\": [" << m.film.baseIndex.real() << ", " << m.film.baseIndex.imag() << "]},\n"
+                 << "  \"ggx_alpha\": " << m.roughnessAlpha << ", \"diffuse_albedo\": " << m.diffuseAlbedo << ",\n"
+                 << "  \"lights\": [";
+        for (std::size_t i = 0; i < scene.lights.size(); ++i) {
+            const auto& light = scene.lights[i];
+            manifest << (i ? ", " : "") << "{\"position\": [" << light.position.x << ", " << light.position.y << ", "
+                     << light.position.z << "], \"intensity\": " << light.intensity << "}";
+        }
+        manifest << "],\n"
+                 << "  \"camera\": {\"eye\": [" << scene.camera.eye.x << ", " << scene.camera.eye.y << ", " << scene.camera.eye.z
+                 << "], \"vertical_fov_deg\": " << scene.camera.verticalFovDeg << "},\n"
+                 << "  \"threads\": " << threads << ",\n"
+                 << "  \"cpu_seconds\": " << seconds << "\n"
+                 << "}\n";
+        std::cout << "Wrote " << outPath.string() << " (" << width << "x" << height << ", " << grid.lambdaNm.size()
+                  << " spectral samples, " << threads << " threads, " << seconds << " s)\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << "error: " << e.what() << '\n';
+        return 1;
+    }
+}
