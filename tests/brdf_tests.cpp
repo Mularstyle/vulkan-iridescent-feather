@@ -175,20 +175,62 @@ int main() {
         require(maxRatio > 1.5 * minRatio, "r/b ratio range " + str(minRatio) + " .. " + str(maxRatio));
     });
 
-    test("vane: centre ray hits the plane, corner misses, flat ridges give +Y normal", [] {
+    test("feather: centre ray hits the plane, corner misses, zero slopes give +Y normal", [] {
         const auto scene = feather::defaultScene();
         const auto ray = feather::primaryRay(scene.camera, 50, 50, 101, 101);
-        const auto t = feather::intersectVane(scene.vane, ray);
-        require(t.has_value(), "centre should hit");
+        const auto t = feather::intersectPlane(ray);
+        require(t.has_value(), "centre should hit the plane");
         const auto p = ray.origin + ray.direction * *t;
         require(std::abs(p.y) < 1e-12, "hit not on plane y=0");
-        require(!feather::intersectVane(scene.vane, feather::primaryRay(scene.camera, 0, 0, 101, 101)), "corner should miss");
-        auto flat = scene.vane;
-        flat.ridgeSlope = 0.0;
-        const auto n = feather::vaneNormal(flat, 0.3, -0.2);
-        require(std::abs(n.y - 1.0) < 1e-15, "flat normal");
-        const auto m = feather::vaneNormal(scene.vane, 0.0, 0.0); // cos(0) = 1: maximum tilt
-        require(std::abs(feather::length(m) - 1.0) < 1e-12 && std::abs(m.x + scene.vane.ridgeSlope * m.y) < 1e-12, "ridge normal");
+        require(feather::sampleFeather(scene, p.x, p.z).hit, "centre should hit the feather");
+        require(!feather::sampleFeather(scene, 0.0, 1.5).hit && !feather::sampleFeather(scene, 2.5, 0.0).hit, "outside should miss");
+        auto flat = scene;
+        flat.feather.barbSlope = 0.0;
+        flat.feather.barbuleSlope = 0.0;
+        for (double x : {-1.0, 0.0, 0.7})
+            for (double z : {-0.3, 0.2, 0.4}) {
+                const auto s = feather::sampleFeather(flat, x, z);
+                if (s.hit && s.diffuseAlbedo != flat.feather.rachisAlbedo)
+                    require(std::abs(s.normal.y - 1.0) < 1e-15, "flat normal");
+            }
+        const auto rachis = feather::sampleFeather(scene, 0.0, scene.feather.rachisCurve * 0.25); // on the centre line
+        require(rachis.hit && rachis.thicknessNm == 0.0 && std::abs(rachis.normal.y - 1.0) < 1e-12, "rachis: no film, normal up");
+    });
+
+    test("feather: per-barb thickness stays in its range and is continuous across barb boundaries", [] {
+        const auto scene = feather::defaultScene();
+        const auto& F = scene.feather;
+        const double d0 = scene.material.film.thicknessNm;
+        const double lo = d0 * (1.0 - F.thicknessGradient / 2) * (1.0 - F.thicknessVariation) - 1e-9;
+        const double hi = d0 * (1.0 + F.thicknessGradient / 2) * (1.0 + F.thicknessVariation) + 1e-9;
+        double minD = 1e9, maxD = 0.0, maxJump = 0.0, maxCoverageJump = 0.0;
+        int hits = 0;
+        // Walk along the rachis at fixed z' > 0, crossing ~100 barbs with a step of P / 2000. A discontinuity would jump by
+        // up to 2 V d0 ~ 60 nm; the smooth blend inside the gap moves < 1 nm per step.
+        const double step = F.barbPeriod / 2000.0;
+        feather::FeatherSample prev;
+        for (double x = -1.2; x < 1.2; x += step) {
+            const double z = 0.25 + F.rachisCurve * std::pow((x + F.halfLength) / (2 * F.halfLength), 2);
+            const auto s = feather::sampleFeather(scene, x, z);
+            if (s.hit && prev.hit) {
+                maxJump = std::max(maxJump, std::abs(s.thicknessNm - prev.thicknessNm));
+                maxCoverageJump = std::max(maxCoverageJump, std::abs(s.coverage - prev.coverage));
+            }
+            if (s.hit) { ++hits; minD = std::min(minD, s.thicknessNm); maxD = std::max(maxD, s.thicknessNm); }
+            prev = s;
+        }
+        require(hits > 100000, "walk missed the vane: " + str(hits));
+        require(minD >= lo && maxD <= hi, "thickness range " + str(minD) + " .. " + str(maxD));
+        require(maxD - minD > 0.5 * d0 * F.thicknessVariation, "no per-barb variation: " + str(minD) + " .. " + str(maxD));
+        require(maxJump < 3.0, "thickness jumps by " + str(maxJump) + " nm in one step");
+        require(maxCoverageJump < 0.05, "coverage jumps by " + str(maxCoverageJump));
+    });
+
+    test("hash is the fixed lowbias32 function (must match the shader)", [] {
+        require(feather::hash32(0u) == 0u, "hash32(0)");
+        require(feather::hash32(1u) == feather::hash32(1u) && feather::hash32(1u) != feather::hash32(2u), "hash32 distinct");
+        const double v = feather::hashToUnit(0xFFFFFFFFu);
+        require(v < 1.0 && v == 16777215.0 / 16777216.0, "hashToUnit top");
     });
 
     test("render is deterministic and thread-count invariant; PFM round-trips", [] {

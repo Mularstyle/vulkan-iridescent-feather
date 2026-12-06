@@ -28,7 +28,7 @@ void put(float* dst, double x, double y = 0.0, double z = 0.0, double w = 0.0) {
     dst[0] = static_cast<float>(x); dst[1] = static_cast<float>(y);
     dst[2] = static_cast<float>(z); dst[3] = static_cast<float>(w);
 }
-constexpr std::size_t kHeaderVec4 = 9; // must match the fixed members of SceneData in feather.frag
+constexpr std::size_t kHeaderVec4 = 13; // must match the fixed members of SceneData in feather.frag
 }
 
 void checkVk(VkResult result, const char* operation) {
@@ -106,13 +106,18 @@ void FeatherPass::create(VkPhysicalDevice physical, VkDevice device, const Scene
     put(h + 4, r.x, r.y, r.z);
     put(h + 8, u.x, u.y, u.z);
     put(h + 12, f.x, f.y, f.z);
-    put(h + 16, std::tan(cam.verticalFovDeg * std::numbers::pi / 360.0));
-    const Vane& vane = scene.vane;
-    put(h + 20, vane.halfLengthX, vane.halfWidthZ, vane.ridgePeriod, vane.ridgeSlope);
-    put(h + 24, std::tan(vane.barbAngleDeg * std::numbers::pi / 180.0));
+    put(h + 16, std::tan(cam.verticalFovDeg * std::numbers::pi / 360.0), cam.supersampleGrid);
+    const Feather& F = scene.feather;
+    put(h + 20, F.halfLength, F.widthPos, F.widthNeg, F.rachisCurve);
+    put(h + 24, F.rachisRadius, F.quillLength, F.rachisAlbedo, F.ragged);
+    put(h + 28, F.barbPeriod, F.barbSlope, F.barbTanBase, F.barbTanGain);
+    put(h + 32, F.barbCurvature, F.barbJitter, F.gapWidth);
+    put(h + 36, F.barbulePeriod, F.barbuleSlope, F.thicknessVariation, F.thicknessGradient);
     const Material& m = scene.material;
-    put(h + 28, m.film.ambientIndex, m.film.filmIndex, m.film.thicknessNm, m.roughnessAlpha);
-    put(h + 32, m.film.baseIndex.real(), m.film.baseIndex.imag(), m.diffuseAlbedo);
+    put(h + 40, m.film.ambientIndex, m.film.filmIndex, m.film.thicknessNm, m.roughnessAlpha);
+    put(h + 44, m.film.baseIndex.real(), m.film.baseIndex.imag(), m.diffuseAlbedo);
+    const std::uint32_t seedBits[4] = {F.seed, 0u, 0u, 0u}; // uvec4 member: copied bit-exact, never converted
+    std::memcpy(h + 48, seedBits, sizeof(seedBits));
     float* s = h + kHeaderVec4 * 4;
     for (const auto& basis : bases)
         for (std::size_t k = 0; k < basis.lambdaNm.size(); ++k, s += 4)

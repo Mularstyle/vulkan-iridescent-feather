@@ -5,7 +5,7 @@ Computer Graphics term project exploring the minimum spectral sample count that 
 ## Current state
 
 - Spectral thin-film BRDF: single keratin film (Airy reflectance) on a melanin-like absorbing base, GGX specular lobe, small flat diffuse term.
-- Procedural feather vane (ellipse in the plane y = 0) with an analytic chevron ridge normal, two point lights, pinhole camera; no mesh loading.
+- Procedural feather in the plane y = 0: tapered outline, curved rachis, curved jittered barbs, barbules, per-barb film thickness (seeded hash), analytic shading normal, 2x2 supersampling; two point lights, pinhole camera; no mesh or texture files.
 - Dense CPU reference (`feather-reference`): 401 wavelengths 380-780 nm at 1 nm, double precision, linear sRGB PFM before tone mapping.
 - Vulkan 1.3 fullscreen fragment shader with the same model in float32 for 8/16/32/50 (and 401) spectral samples; interactive window and offscreen benchmark with GPU timestamp queries and PFM readback.
 - Khronos validation and synchronization validation enabled by default.

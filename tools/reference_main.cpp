@@ -60,6 +60,7 @@ int main(int argc, char** argv) {
         feather::writePfm(outPath, image);
 
         const auto& m = scene.material;
+        const auto& F = scene.feather;
         std::ofstream manifest(std::filesystem::path(outPath).replace_extension(".json"));
         manifest << "{\n"
                  << "  \"generator\": \"feather-reference\",\n"
@@ -69,7 +70,7 @@ int main(int argc, char** argv) {
                  << "  \"cmf\": \"CIE 1931 2deg, Wyman-Sloan-Shirley 2013 multi-lobe fit\",\n"
                  << "  \"illuminant\": \"E (flat), white-balanced to linear sRGB (1,1,1)\",\n"
                  << "  \"width\": " << width << ", \"height\": " << height << ",\n"
-                 << "  \"film\": {\"n_film\": " << m.film.filmIndex << ", \"thickness_nm\": " << m.film.thicknessNm
+                 << "  \"film\": {\"n_film\": " << m.film.filmIndex << ", \"thickness_nm_base\": " << m.film.thicknessNm
                  << ", \"n_base\": [" << m.film.baseIndex.real() << ", " << m.film.baseIndex.imag() << "]},\n"
                  << "  \"ggx_alpha\": " << m.roughnessAlpha << ", \"diffuse_albedo\": " << m.diffuseAlbedo << ",\n"
                  << "  \"lights\": [";
@@ -80,7 +81,12 @@ int main(int argc, char** argv) {
         }
         manifest << "],\n"
                  << "  \"camera\": {\"eye\": [" << scene.camera.eye.x << ", " << scene.camera.eye.y << ", " << scene.camera.eye.z
-                 << "], \"vertical_fov_deg\": " << scene.camera.verticalFovDeg << "},\n"
+                 << "], \"vertical_fov_deg\": " << scene.camera.verticalFovDeg
+                 << ", \"supersample_grid\": " << scene.camera.supersampleGrid << "},\n"
+                 << "  \"feather\": {\"half_length\": " << F.halfLength << ", \"width_pos\": " << F.widthPos
+                 << ", \"width_neg\": " << F.widthNeg << ", \"barb_period\": " << F.barbPeriod
+                 << ", \"barbule_period\": " << F.barbulePeriod << ", \"thickness_variation\": " << F.thicknessVariation
+                 << ", \"thickness_gradient\": " << F.thicknessGradient << ", \"seed\": " << F.seed << "},\n"
                  << "  \"threads\": " << threads << ",\n"
                  << "  \"cpu_seconds\": " << seconds << "\n"
                  << "}\n";
