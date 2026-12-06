@@ -81,14 +81,15 @@ void destroyBuffer(VkDevice device, GpuBuffer& buffer) noexcept {
     buffer = {};
 }
 
-void FeatherPass::create(VkPhysicalDevice physical, VkDevice device, const Scene& scene) {
+void FeatherPass::create(VkPhysicalDevice physical, VkDevice device, const Scene& scene, GridKind grid) {
     device_ = device;
+    grid_ = grid;
     scene_ = scene;
     multilayer_ = scene.material.model == FilmModel::Multilayer;
     // Spectral bases: the four GPU configurations plus the dense grid (GPU float version of the reference).
     std::vector<SpectralBasis> bases;
     for (int n : {8, 16, 32, 50}) {
-        bases.push_back(makeSpectralBasis(makeMidpointGrid(n)));
+        bases.push_back(makeSpectralBasis(makeSampleGrid(grid, n)));
         configs_.push_back({"n" + std::to_string(n), 0, static_cast<std::uint32_t>(n)});
     }
     bases.push_back(makeSpectralBasis(makeDenseGrid()));

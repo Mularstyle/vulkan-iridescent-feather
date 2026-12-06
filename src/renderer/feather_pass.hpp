@@ -2,6 +2,7 @@
 // Vulkan resources for the spectral feather shader: scene/spectral-basis storage buffer, descriptor set,
 // pipeline layout and one graphics pipeline per colour-attachment format (dynamic rendering).
 #include "core/scene.hpp"
+#include "core/spectral.hpp"
 #include <vulkan/vulkan.h>
 #include <cstdint>
 #include <map>
@@ -44,7 +45,8 @@ struct SpectralConfig {
 
 class FeatherPass {
 public:
-    void create(VkPhysicalDevice physical, VkDevice device, const Scene& scene);
+    // grid: wavelength set for the 8/16/32/50 configurations (uniform midpoint or CMF importance); dense401 is fixed.
+    void create(VkPhysicalDevice physical, VkDevice device, const Scene& scene, GridKind grid = GridKind::Midpoint);
     void destroy(VkDevice device) noexcept;
     // Records viewport/scissor, pipeline, descriptor set, push constants and a 3-vertex draw.
     // Must be called inside vkCmdBeginRendering with a single colour attachment of `format`.
@@ -55,6 +57,7 @@ public:
     const std::vector<SpectralConfig>& configs() const { return configs_; }
     const SpectralConfig& config(std::uint32_t samples) const;
     bool sceneBufferDeviceLocal() const { return buffer_.deviceLocal; }
+    GridKind grid() const { return grid_; }
     bool multilayer() const { return multilayer_; }
     void setMultilayer(bool on) { multilayer_ = on; }
 
@@ -73,6 +76,7 @@ private:
     std::map<std::pair<VkFormat, bool>, VkPipeline> pipelines_;
     std::vector<SpectralConfig> configs_;
     bool multilayer_ = false;
+    GridKind grid_ = GridKind::Midpoint;
 };
 constexpr std::uint32_t kPushToneMap = 1u;
 }

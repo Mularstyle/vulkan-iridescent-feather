@@ -248,6 +248,7 @@ def main() -> int:
         f"- GPU: {g['gpu']} (driver {g['driver_version']}), build {g['build_type']}, validation {'on' if g['validation'] else 'off'}",
         f"- Resolution {g['width']}x{g['height']}, warm-up {g['warmup_frames']}, measured {g['measured_frames']} frames, {g['presentation']}",
         f"- Reflectance model: {ref_manifest.get('model', 'airy')} (reference) / {g.get('model', 'airy')} (GPU)",
+        f"- GPU wavelength grid for N = 8/16/32/50: {g.get('grid', 'uniform')} ('uniform' = midpoint, 'cmf' = CMF importance)",
         f"- Reference: {ref_manifest.get('spectral_samples', 401)} samples, {ref_manifest.get('mode', 'dense')} on CPU (double)",
         f"- FLIP {settings['flip']['version']} LDR, {args.ppd:g} PPD; display transform: {settings['flip']['display_transform']}",
         "",

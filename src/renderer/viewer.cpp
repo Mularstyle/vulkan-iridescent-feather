@@ -152,7 +152,8 @@ public:
         timestampPeriodNs_ = physical_.properties.limits.timestampPeriod;
         Scene scene = defaultScene();
         scene.material.model = options_.multilayer ? FilmModel::Multilayer : FilmModel::Airy;
-        featherPass_.create(physical_.physical_device, device_.device, scene);
+        featherPass_.create(physical_.physical_device, device_.device, scene,
+                            options_.cmfGrid ? GridKind::CmfImportance : GridKind::Midpoint);
         samples_ = options_.samples;
         VkQueryPoolCreateInfo queryInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         queryInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
@@ -560,6 +561,7 @@ private:
              << "  \"build_type\": \"" << FEATHER_BUILD_TYPE << "\",\n"
              << "  \"validation\": " << (options_.validation ? "true" : "false") << ",\n"
              << "  \"model\": \"" << (featherPass_.multilayer() ? "multilayer" : "airy") << "\",\n"
+             << "  \"grid\": \"" << gridName(featherPass_.grid()) << "\",\n"
              << "  \"presentation\": \"none (offscreen R32G32B32A32_SFLOAT, no swapchain, VSync not involved)\",\n"
              << "  \"width\": " << extent.width << ", \"height\": " << extent.height << ",\n"
              << "  \"warmup_frames\": " << options_.warmup << ", \"measured_frames\": " << options_.frames << ",\n"

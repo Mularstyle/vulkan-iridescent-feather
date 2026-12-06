@@ -2,6 +2,7 @@
 //   --samples 0 (default) : dense numerical reference, 401 nodes 380..780 nm, trapezoid rule
 //   --samples N           : N-sample midpoint grid (same grid the GPU uses; for shader cross-checks)
 //   --model airy|multilayer : specular reflectance model (default airy = single thin film)
+//   --grid uniform|cmf      : N-sample grid kind (uniform midpoint, or CMF-importance; ignored for the dense grid)
 // Output: linear sRGB PFM (before tone mapping) + a small JSON manifest next to it.
 #include "core/pfm.hpp"
 #include "core/scene.hpp"
@@ -26,7 +27,7 @@ int parseInt(std::string_view text, int lo, int hi, const char* name) {
     return value;
 }
 void usage() {
-    std::cout << "Usage: feather-reference --out <file.pfm> [--width 1920] [--height 1080] [--samples 0|N] [--threads T] [--model airy|multilayer]\n";
+    std::cout << "Usage: feather-reference --out <file.pfm> [--width 1920] [--height 1080] [--samples 0|N] [--threads T] [--model airy|multilayer] [--grid uniform|cmf]\n";
 }
 }
 
@@ -35,6 +36,7 @@ int main(int argc, char** argv) {
         std::filesystem::path outPath;
         int width = 1920, height = 1080, samples = 0;
         feather::FilmModel model = feather::FilmModel::Airy;
+        feather::GridKind gridKind = feather::GridKind::Midpoint;
         int threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
         for (int i = 1; i < argc; ++i) {
             const std::string_view arg = argv[i];
@@ -53,6 +55,12 @@ int main(int argc, char** argv) {
                 else if (name == "multilayer") model = feather::FilmModel::Multilayer;
                 else throw std::invalid_argument("--model must be airy or multilayer");
             }
+            else if (arg == "--grid") {
+                const std::string_view name = value();
+                if (name == "uniform") gridKind = feather::GridKind::Midpoint;
+                else if (name == "cmf") gridKind = feather::GridKind::CmfImportance;
+                else throw std::invalid_argument("--grid must be uniform or cmf");
+            }
             else if (arg == "--help") { usage(); return 0; }
             else throw std::invalid_argument("Unknown argument: " + std::string(arg));
         }
@@ -61,7 +69,7 @@ int main(int argc, char** argv) {
 
         feather::Scene scene = feather::defaultScene();
         scene.material.model = model;
-        const feather::SpectralGrid grid = samples == 0 ? feather::makeDenseGrid() : feather::makeMidpointGrid(samples);
+        const feather::SpectralGrid grid = samples == 0 ? feather::makeDenseGrid() : feather::makeSampleGrid(gridKind, samples);
         const feather::SpectralBasis basis = feather::makeSpectralBasis(grid);
         const auto start = std::chrono::steady_clock::now();
         const feather::Image image = feather::renderImage(scene, basis, width, height, static_cast<unsigned>(threads));
@@ -73,7 +81,7 @@ int main(int argc, char** argv) {
         std::ofstream manifest(std::filesystem::path(outPath).replace_extension(".json"));
         manifest << "{\n"
                  << "  \"generator\": \"feather-reference\",\n"
-                 << "  \"mode\": \"" << (samples == 0 ? "dense-trapezoid" : "midpoint") << "\",\n"
+                 << "  \"mode\": \"" << (samples == 0 ? "dense-trapezoid" : (gridKind == feather::GridKind::CmfImportance ? "cmf-importance" : "midpoint")) << "\",\n"
                  << "  \"spectral_samples\": " << grid.lambdaNm.size() << ",\n"
                  << "  \"lambda_range_nm\": [380, 780],\n"
                  << "  \"cmf\": \"CIE 1931 2deg, Wyman-Sloan-Shirley 2013 multi-lobe fit\",\n"

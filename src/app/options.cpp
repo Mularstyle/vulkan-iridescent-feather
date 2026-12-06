@@ -16,6 +16,12 @@ Options parseOptions(std::span<const std::string_view> args) {
             else if (args[i] == "multilayer") options.multilayer = true;
             else throw std::invalid_argument("--model must be airy or multilayer");
         }
+        else if (flag == "--grid") {
+            if (++i == args.size()) throw std::invalid_argument("Missing value for --grid");
+            if (args[i] == "uniform") options.cmfGrid = false;
+            else if (args[i] == "cmf") options.cmfGrid = true;
+            else throw std::invalid_argument("--grid must be uniform or cmf");
+        }
         else if (flag == "--frames" || flag == "--width" || flag == "--height" || flag == "--gpu-name" ||
                  flag == "--benchmark" || flag == "--warmup" || flag == "--samples") {
             if (++i == args.size() || args[i].empty()) throw std::invalid_argument("Missing value for " + std::string(flag));

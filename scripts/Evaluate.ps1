@@ -3,10 +3,12 @@ param(
     [ValidateRange(0, 100000)][int]$Warmup = 20,
     [ValidateRange(1, 100000)][int]$Frames = 200,
     [string]$Output = 'results',
-    [ValidateSet('airy', 'multilayer')][string]$Model = 'airy'
+    [ValidateSet('airy', 'multilayer')][string]$Model = 'airy',
+    [ValidateSet('uniform', 'cmf')][string]$Grid = 'uniform'
 )
 # One-command evaluation: Release build -> dense CPU reference -> validated GPU run -> timing run -> scripts/eval.py.
 # -Model airy (single thin film, default) or multilayer; use a separate -Output per model, e.g. results\multilayer.
+# -Grid uniform (midpoint, default) or cmf (CMF-importance nodes for N = 8/16/32/50); the dense reference is the same.
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 & (Join-Path $PSScriptRoot 'Build.ps1') -Configuration Release
@@ -18,9 +20,9 @@ try {
     $bin = Join-Path $projectRoot 'build\release'
     & "$bin\feather-reference.exe" --model $Model --out "$Output\reference\dense.pfm"
     if ($LASTEXITCODE -ne 0) { throw 'Dense reference failed' }
-    & "$bin\feather-viewer.exe" --benchmark "$Output\gpu_validation" --model $Model --warmup 2 --frames 5 --gpu-name $GpuName
+    & "$bin\feather-viewer.exe" --benchmark "$Output\gpu_validation" --model $Model --grid $Grid --warmup 2 --frames 5 --gpu-name $GpuName
     if ($LASTEXITCODE -ne 0) { throw 'Validated GPU run failed or reported validation errors' }
-    & "$bin\feather-viewer.exe" --benchmark "$Output\gpu" --model $Model --no-validation --warmup $Warmup --frames $Frames --gpu-name $GpuName
+    & "$bin\feather-viewer.exe" --benchmark "$Output\gpu" --model $Model --grid $Grid --no-validation --warmup $Warmup --frames $Frames --gpu-name $GpuName
     if ($LASTEXITCODE -ne 0) { throw 'GPU timing run failed' }
     & (Join-Path $projectRoot '.venv\Scripts\python.exe') (Join-Path $PSScriptRoot 'eval.py') `
         --reference "$Output\reference\dense.pfm" --gpu-dir "$Output\gpu" --out "$Output\eval"

@@ -1,4 +1,5 @@
 #include "core/spectral.hpp"
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -48,6 +49,43 @@ SpectralGrid makeMidpointGrid(int samples) {
     }
     return grid;
 }
+
+SpectralGrid makeCmfImportanceGrid(int samples) {
+    if (samples < 1 || samples > 4096) throw std::invalid_argument("Spectral sample count must be in [1, 4096]");
+    // Unnormalised density q(lambda) = xbar + ybar + zbar at 1 nm; clamp guards the small negative x lobe of the fit.
+    // (A 0.05 nm table was tried: CMF integral ratios changed by < 1e-5, so 1 nm is enough.)
+    std::vector<double> cdf(kDenseSamples, 0.0); // cumulative trapezoid integral of q from 380 nm, then normalised
+    auto q = [](double l) { const Xyz c = cieXyzFit(l); return std::max(c.x + c.y + c.z, 0.0); };
+    for (int i = 1; i < kDenseSamples; ++i) {
+        const double l = kLambdaMinNm + i;
+        cdf[i] = cdf[i - 1] + 0.5 * (q(l - 1.0) + q(l)); // step = 1 nm
+    }
+    const double total = cdf.back();
+    for (double& c : cdf) c /= total;
+    // Inverse CDF by linear interpolation inside the 1 nm cell that brackets u (cdf is increasing: q > 0 inside).
+    auto inverse = [&](double u) {
+        if (u <= 0.0) return kLambdaMinNm;
+        if (u >= 1.0) return kLambdaMaxNm;
+        const auto it = std::lower_bound(cdf.begin(), cdf.end(), u);
+        const auto i = static_cast<int>(it - cdf.begin()); // cdf[i-1] < u <= cdf[i], i >= 1
+        const double t = (u - cdf[i - 1]) / (cdf[i] - cdf[i - 1]);
+        return kLambdaMinNm + (i - 1) + t;
+    };
+    SpectralGrid grid;
+    for (int k = 0; k < samples; ++k) {
+        const double lambda = inverse((k + 0.5) / samples);
+        const double pdf = q(lambda) / total; // [1/nm], same normalisation as the tabulated CDF
+        grid.lambdaNm.push_back(lambda);
+        grid.weightNm.push_back(1.0 / (samples * pdf));
+    }
+    return grid;
+}
+
+SpectralGrid makeSampleGrid(GridKind kind, int samples) {
+    return kind == GridKind::CmfImportance ? makeCmfImportanceGrid(samples) : makeMidpointGrid(samples);
+}
+
+const char* gridName(GridKind kind) { return kind == GridKind::CmfImportance ? "cmf" : "uniform"; }
 
 SpectralBasis makeSpectralBasis(const SpectralGrid& grid) {
     if (grid.lambdaNm.empty() || grid.lambdaNm.size() != grid.weightNm.size())

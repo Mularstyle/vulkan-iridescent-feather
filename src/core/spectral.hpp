@@ -35,6 +35,23 @@ struct SpectralGrid {
 SpectralGrid makeDenseGrid();
 // GPU configuration: N uniform midpoint nodes lambda_k = 380 + (k + 0.5) * 400 / N, weight 400 / N.
 SpectralGrid makeMidpointGrid(int samples);
+// Experiment: fixed CMF-importance grid with N nodes (deterministic, no random numbers).
+//   pdf      p(lambda) = (xbar + ybar + zbar)(lambda) / integral_380^780 (xbar + ybar + zbar) dlambda   [1/nm]
+//   CDF      P(lambda) = integral_380^lambda p, tabulated on the dense 1 nm grid (trapezoid), inverted linearly
+//   node     lambda_k = P^-1((k + 0.5) / N)          (midpoint in probability u = P(lambda), not in nm)
+//   weight   w_k = 1 / (N p(lambda_k))  [nm]        (importance weight)
+// Why this weight: with u = P(lambda), integral f(l) cmf(l) dl = integral_0^1 f cmf / p du, and the nodes are the
+// midpoint rule in u, so the error is second order as long as f cmf / p is smooth in u. cmf_c / p <= total is
+// bounded, so the tiny p near 380/780 nm does not blow up the RGB weights (cmf_c * w_k). The weights alone do NOT
+// sum to 400 nm (1/p is large in the tails); makeSpectralBasis white-balances per grid, so a flat spectrum still
+// maps to exact gray. A first version used stratum widths P^-1((k+1)/N) - P^-1(k/N) as weights: that is a
+// first-order Riemann sum (node not centred in nm) and measured far worse (relRMSE 4.0 % at N = 50).
+SpectralGrid makeCmfImportanceGrid(int samples);
+
+// Which N-sample grid the GPU configurations / CPU cross-checks use.
+enum class GridKind { Midpoint, CmfImportance };
+SpectralGrid makeSampleGrid(GridKind kind, int samples);
+const char* gridName(GridKind kind); // "uniform" or "cmf" (CLI / JSON spelling)
 
 // Per-sample RGB weights (CMF * quadrature weight, converted to linear sRGB, divided by the white).
 struct SpectralBasis {

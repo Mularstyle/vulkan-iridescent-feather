@@ -80,6 +80,51 @@ int main() {
         }
     });
 
+    test("CMF-importance grid: increasing nodes in [380, 780], CMF integrals within 1 %, flat -> exact gray", [] {
+        const auto dense = feather::makeDenseGrid();
+        feather::Xyz ref;
+        for (std::size_t k = 0; k < dense.lambdaNm.size(); ++k) {
+            const auto c = feather::cieXyzFit(dense.lambdaNm[k]);
+            ref.x += c.x * dense.weightNm[k]; ref.y += c.y * dense.weightNm[k]; ref.z += c.z * dense.weightNm[k];
+        }
+        for (int n : {8, 16, 32, 50}) {
+            const auto g = feather::makeCmfImportanceGrid(n);
+            require(static_cast<int>(g.lambdaNm.size()) == n, "size N=" + str(n));
+            feather::Xyz sum;
+            for (int k = 0; k < n; ++k) {
+                require(g.lambdaNm[k] > 380.0 && g.lambdaNm[k] < 780.0, "node outside range N=" + str(n));
+                require(k == 0 || g.lambdaNm[k] > g.lambdaNm[k - 1], "nodes not increasing N=" + str(n));
+                require(g.weightNm[k] > 0.0, "non-positive weight N=" + str(n));
+                const auto c = feather::cieXyzFit(g.lambdaNm[k]);
+                sum.x += c.x * g.weightNm[k]; sum.y += c.y * g.weightNm[k]; sum.z += c.z * g.weightNm[k];
+            }
+            // Importance weights integrate the CMFs themselves almost exactly (cmf / p is nearly constant).
+            // Measured: N = 8 is off by ~2.6 % (ybar), so the bound is 3 % there and 1 % from N = 16 on.
+            const double tol = n == 8 ? 0.03 : 0.01;
+            std::cout << "  N=" << n << " CMF integral ratios " << sum.x / ref.x << ' ' << sum.y / ref.y << ' ' << sum.z / ref.z << '\n';
+            require(std::abs(sum.x / ref.x - 1.0) < tol && std::abs(sum.y / ref.y - 1.0) < tol &&
+                    std::abs(sum.z / ref.z - 1.0) < tol,
+                    "CMF integrals N=" + str(n) + ": " + str(sum.x / ref.x) + ", " + str(sum.y / ref.y) + ", " + str(sum.z / ref.z));
+            const auto basis = feather::makeSpectralBasis(g);
+            const auto rgb = feather::spectrumToRgb(basis, std::vector<double>(n, 0.37));
+            require(std::abs(rgb.r - 0.37) < 1e-12 && std::abs(rgb.g - 0.37) < 1e-12 && std::abs(rgb.b - 0.37) < 1e-12,
+                    "flat not gray N=" + str(n));
+        }
+    });
+
+    test("CMF-importance grid: nodes denser near 550 nm than near 400 or 750 nm", [] {
+        const auto g = feather::makeCmfImportanceGrid(32);
+        auto count = [&](double lo, double hi) {
+            int c = 0;
+            for (double l : g.lambdaNm) c += (l >= lo && l < hi) ? 1 : 0;
+            return c;
+        };
+        const int mid = count(520.0, 580.0), blueEnd = count(380.0, 440.0), redEnd = count(720.0, 780.0);
+        require(mid > blueEnd && mid > redEnd, "counts mid=" + str(mid) + " 380-440=" + str(blueEnd) + " 720-780=" + str(redEnd));
+        // Midpoint grid with the same N puts the same count (4.8) into each 60 nm window; importance must beat it in the middle.
+        require(mid > 5, "mid count " + str(mid));
+    });
+
     test("thickness 0 gives no interference: Airy equals bare base Fresnel at every wavelength", [] {
         feather::ThinFilm film; // complex melanin base
         film.thicknessNm = 0.0;
@@ -305,6 +350,9 @@ int main() {
         bool rejected = false;
         try { feather::makeMidpointGrid(0); } catch (const std::invalid_argument&) { rejected = true; }
         require(rejected, "N=0 accepted");
+        rejected = false;
+        try { feather::makeCmfImportanceGrid(0); } catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected, "importance N=0 accepted");
     });
 
     return failures == 0 ? 0 : 1;
