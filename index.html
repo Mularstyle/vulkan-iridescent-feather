@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Iridescent Feather — spectral thin-film viewer</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet">
+<style>
+  /* Pixel-art HUD: hard 4 px steps, notched "pixel" borders made of box-shadows, no blur, no rounded corners,
+     segmented bars, pixel font (Press Start 2P / VT323, falls back to a bold monospace offline). */
+  :root { --px: 4px; --ink: #0b0d18; --hud: #f3ecd2; --gold: #ffcf3f; --gold2: #c98a12; --sky: #5fb8ff;
+          --panel: #1d2b52; --panel2: #13193a; --edge: #e8e2c8; --edge2: #8a93b8; --green: #6ee05a; --red: #ff5a4a; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+  body { font-family: "Press Start 2P", "Courier New", monospace; font-weight: bold; color: var(--hud); user-select: none;
+         -webkit-font-smoothing: none; font-smooth: never; }
+  #view { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; cursor: crosshair; touch-action: none; }
+  .hud { position: fixed; pointer-events: none; text-shadow: 2px 2px 0 var(--ink); }
+  .hud button { pointer-events: auto; }
+  body.nohud .hud { display: none; }
+  .t8 { font-size: 8px; } .t10 { font-size: 10px; } .t16 { font-size: 16px; } .t24 { font-size: 24px; }
+  .vt { font-family: "VT323", "Courier New", monospace; font-weight: normal; font-size: 20px; line-height: 1; }
+
+  /* notched pixel frame: light outer edge, dark inner bevel, flat fill */
+  .panel { background: var(--panel); margin: var(--px); padding: 10px 12px;
+    box-shadow:
+      inset 0 var(--px) 0 0 #2f4380, inset 0 calc(-1 * var(--px)) 0 0 var(--panel2),
+      0 calc(-1 * var(--px)) 0 0 var(--edge), 0 var(--px) 0 0 var(--edge),
+      calc(-1 * var(--px)) 0 0 0 var(--edge), var(--px) 0 0 0 var(--edge),
+      0 calc(-2 * var(--px)) 0 0 var(--ink), 0 calc(2 * var(--px)) 0 0 var(--ink),
+      calc(-2 * var(--px)) 0 0 0 var(--ink), calc(2 * var(--px)) 0 0 0 var(--ink),
+      calc(-1 * var(--px)) calc(-1 * var(--px)) 0 0 var(--ink), var(--px) calc(-1 * var(--px)) 0 0 var(--ink),
+      calc(-1 * var(--px)) var(--px) 0 0 var(--ink), var(--px) var(--px) 0 0 var(--ink); }
+  .label { font-size: 8px; color: var(--sky); letter-spacing: 1px; }
+  .gem { display: block; width: 48px; height: 48px; background-size: 100% 100%; image-rendering: pixelated; flex: none; }
+
+  /* top-left: species plate */
+  #plate { top: 12px; left: 12px; display: flex; gap: 12px; align-items: center; }
+  #plate .gem { width: 64px; height: 64px; }
+  #spName { font-size: 16px; color: var(--gold); margin: 6px 0; }
+  #spSub { font-size: 20px; }
+
+  /* top-right: score block */
+  #score { top: 12px; right: 12px; width: 312px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 6px 0; }
+  .big { font-size: 24px; color: #fff; }
+  #peakSwatch { width: 24px; height: 24px; display: inline-block; vertical-align: middle; margin-right: 10px;
+                box-shadow: 0 0 0 var(--px) var(--edge), 0 0 0 calc(2 * var(--px)) var(--ink); }
+  /* segmented HP-style bar */
+  .bar { height: 16px; flex: 1; background: var(--ink); padding: 2px; box-shadow: 0 0 0 var(--px) var(--edge2), 0 0 0 calc(2 * var(--px)) var(--ink); }
+  .bar-fill { height: 100%; transition: width 0.25s steps(6);
+              -webkit-mask: repeating-linear-gradient(90deg, #000 0 10px, transparent 10px 12px); mask: repeating-linear-gradient(90deg, #000 0 10px, transparent 10px 12px); }
+  .bar-fill.good { background: linear-gradient(180deg, #c8ff9a 0 30%, var(--green) 30% 70%, #2f9a2a 70%); }
+  .bar-fill.mid { background: linear-gradient(180deg, #fff0a0 0 30%, var(--gold) 30% 70%, var(--gold2) 70%); }
+  .bar-fill.bad { background: linear-gradient(180deg, #ffb0a0 0 30%, var(--red) 30% 70%, #a82020 70%); }
+  .note { font-family: "VT323", monospace; font-weight: normal; font-size: 16px; color: #aeb8e0; text-shadow: none; }
+
+  /* bottom: character select + sample buttons */
+  #bottom { left: 50%; bottom: 30px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  #cards { display: flex; gap: 14px; }
+  .pbtn { font: inherit; font-size: 10px; color: var(--hud); background: var(--panel); border: 0; cursor: pointer; padding: 8px 10px; margin: var(--px);
+          text-shadow: 2px 2px 0 var(--ink);
+          box-shadow: inset 0 calc(-1 * var(--px)) 0 0 var(--panel2), 0 calc(-1 * var(--px)) 0 0 var(--edge2), 0 var(--px) 0 0 var(--edge2),
+                      calc(-1 * var(--px)) 0 0 0 var(--edge2), var(--px) 0 0 0 var(--edge2), 0 calc(2 * var(--px)) 0 0 var(--ink); }
+  .pbtn:hover { background: #2b3d74; }
+  .pbtn:active { transform: translateY(var(--px)); box-shadow: 0 calc(-1 * var(--px)) 0 0 var(--edge2), 0 var(--px) 0 0 var(--edge2), calc(-1 * var(--px)) 0 0 0 var(--edge2), var(--px) 0 0 0 var(--edge2); }
+  .pbtn.sel { background: #3a5cc8; color: #fff;
+              box-shadow: inset 0 calc(-1 * var(--px)) 0 0 #22388a, 0 calc(-1 * var(--px)) 0 0 var(--gold), 0 var(--px) 0 0 var(--gold),
+                          calc(-1 * var(--px)) 0 0 0 var(--gold), var(--px) 0 0 0 var(--gold), 0 calc(2 * var(--px)) 0 0 var(--ink); }
+  .pbtn.on { background: #2b8a3a; box-shadow: inset 0 calc(-1 * var(--px)) 0 0 #1a5a24, 0 calc(-1 * var(--px)) 0 0 var(--green), 0 var(--px) 0 0 var(--green),
+                          calc(-1 * var(--px)) 0 0 0 var(--green), var(--px) 0 0 0 var(--green), 0 calc(2 * var(--px)) 0 0 var(--ink); }
+  .card { width: 108px; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 10px 6px 8px; position: relative; }
+  .card.sel { background: #6a4a10; transform: translateY(-8px); }
+  .card.sel::after { content: "▼"; position: absolute; top: -22px; color: var(--gold); font-size: 12px; animation: bob 0.6s steps(2) infinite; }
+  @keyframes bob { 50% { transform: translateY(4px); } }
+  .cname { font-size: 8px; line-height: 1.4; text-align: center; }
+  .ckey { position: absolute; top: 4px; left: 6px; font-size: 8px; color: var(--sky); }
+  #controls { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: center; }
+  .nbtn { min-width: 40px; }
+
+  /* help + footer */
+  #help { left: 12px; top: 118px; font-family: "VT323", monospace; font-weight: normal; font-size: 18px; line-height: 1.25; max-width: 250px; }
+  #help b { color: var(--gold); font-weight: normal; }
+  #foot { left: 0; right: 0; bottom: 6px; text-align: center; font-family: "VT323", monospace; font-weight: normal; font-size: 16px; color: #e6e9f8; }
+  #foot a { color: var(--sky); pointer-events: auto; }
+  #banner { top: 36%; left: 0; right: 0; text-align: center; font-size: 40px; color: var(--gold); opacity: 0;
+            text-shadow: 4px 4px 0 var(--ink), -4px 0 0 var(--ink), 4px 0 0 var(--ink), 0 -4px 0 var(--ink), 0 4px 0 var(--ink); }
+  #banner.show { animation: banner 1.4s steps(14); }
+  @keyframes banner { 0% { opacity: 0; transform: scale(2); } 14% { opacity: 1; transform: scale(1); } 75% { opacity: 1; } 100% { opacity: 0; } }
+
+  #spectrum { position: fixed; z-index: 5; pointer-events: auto; text-shadow: 2px 2px 0 var(--ink); }
+  #spectrum svg { display: block; background: var(--ink); margin: 10px 0; shape-rendering: crispEdges; }
+  #spectrum text { fill: #aeb8e0; font-size: 14px; font-family: "VT323", monospace; }
+  #spectrum .curve { fill: none; stroke: #fff; stroke-width: 3; shape-rendering: crispEdges; }
+  #spectrum .smp { stroke: rgba(255, 207, 63, 0.35); stroke-width: 2; }
+  #spectrum .smpdot { fill: var(--gold); stroke: var(--ink); stroke-width: 2; }
+  #spectrum .pk { stroke: #ff5aa0; stroke-width: 2; stroke-dasharray: 4 4; }
+  #specInfo { font-family: "VT323", monospace; font-weight: normal; font-size: 18px; line-height: 1.15; max-width: 380px; }
+  #specClose { float: right; margin-top: -2px; padding: 4px 8px; }
+  #fatal { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000c; font-size: 14px; line-height: 2; z-index: 9; text-align: center; padding: 20px; }
+  #fatal[hidden], #spectrum[hidden] { display: none; }
+  @media (max-width: 1100px) { #help { display: none; } .card { width: 80px; } .gem { width: 36px; height: 36px; } #score { width: 250px; }
+    #spName { font-size: 12px; } .big { font-size: 16px; } #foot { font-size: 13px; } .pbtn { font-size: 8px; padding: 6px 6px; } }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<div id="plate" class="hud panel">
+  <span class="gem" id="plateIcon"></span>
+  <div><div class="label">SPECIES</div><div id="spName">---</div><div id="spSub" class="vt"></div></div>
+</div>
+
+<div id="score" class="hud panel">
+  <div class="row"><span class="label">PEAK λ</span><span class="note" id="probeWhere"></span></div>
+  <div class="row" style="justify-content:flex-start"><span id="peakSwatch"></span><span class="big" id="peak">---</span><span class="t10">nm</span></div>
+  <div class="row"><span class="label">SAMPLES</span><span class="t10"><span id="nVal">6</span> <span id="gridVal" class="note">UNIFORM</span></span></div>
+  <div class="row"><span class="label">ERROR</span><span id="errVal" class="t10">--</span></div>
+  <div class="row"><div class="bar"><div id="errBar" class="bar-fill good" style="width:0"></div></div></div>
+  <div class="note">relRMSE vs dense 401 · Vulkan run, 1920×1080 default view</div>
+  <div class="row"><span class="label">GPU</span><span id="gpuVal" class="t10">--</span></div>
+  <div class="row"><span class="label">QUALITY</span><span id="quality" class="note">--</span></div>
+</div>
+
+<div id="bottom" class="hud">
+  <div id="controls">
+    <span class="label">N</span><span id="nButtons" style="display:flex;gap:2px"></span>
+    <button class="pbtn gbtn" data-grid="uniform">UNIFORM</button><button class="pbtn gbtn" data-grid="optimized">OPTIMIZED</button>
+    <button class="pbtn mbtn" id="modeTT">TURNTABLE</button><button class="pbtn mbtn" id="modeOrbit">LIGHT</button><button class="pbtn mbtn" id="modeReset">RESET</button>
+  </div>
+  <div id="cards"></div>
+</div>
+
+<div id="help" class="hud panel">
+  <b>DRAG</b> orbit · <b>WHEEL</b> zoom<br>
+  <b>CLICK</b> feather → spectrum<br>
+  <b>1-5 / ← →</b> species<br>
+  <b>↑ ↓</b> samples N · <b>G</b> grid<br>
+  <b>SPACE</b> light orbit · <b>T</b> turntable<br>
+  <b>R</b> reset · <b>H</b> hide HUD
+</div>
+
+<div id="foot" class="hud">
+  Feather = WebGL2 port of the Vulkan spectral renderer (same math, same samples) · scenery is decoration ·
+  <span id="glInfo"></span> · <a href="https://threejs.org" target="_blank" rel="noopener">three.js</a> (MIT) ·
+  fonts Press Start 2P, VT323 (OFL)
+</div>
+
+<div id="banner" class="hud"></div>
+
+<div id="spectrum" class="panel" hidden>
+  <button class="pbtn" id="specClose">X</button>
+  <div class="label" style="margin-top:6px">REFLECTANCE SPECTRUM</div>
+  <div id="specPlot"></div>
+  <div id="specInfo"></div>
+</div>
+
+<div id="fatal" hidden>This viewer needs WebGL2 with float render targets (EXT_color_buffer_float).<br>Try a recent Chrome, Edge or Firefox on a desktop GPU.</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
+<script>window.THREE || document.write('<script src="vendor/three.min.js"><\/script>')</script>
+<script src="data/basis.js"></script>
+<script src="data/official.js"></script>
+<script src="js/feather_shader.js"></script>
+<script src="js/spectral.js"></script>
+<script src="js/feather_pass.js"></script>
+<script src="js/diorama.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

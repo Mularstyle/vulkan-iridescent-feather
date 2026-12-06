@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web port parity check</title>
+<style>
+  body { margin: 0; padding: 24px; background: #101418; color: #e8eef2; font: 15px/1.5 system-ui, sans-serif; }
+  h1 { font-size: 22px; margin: 0 0 8px; }
+  table { border-collapse: collapse; margin: 12px 0 20px; }
+  td, th { padding: 4px 12px; border-bottom: 1px solid #2a3440; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  .ok { color: #7be08a; } .bad { color: #ff7b6b; }
+  canvas { display: none; }
+</style>
+</head>
+<body>
+<h1>WebGL port vs Vulkan and C++</h1>
+<p>Developer page. Serve the repository root over HTTP (for example <code>python -m http.server</code>) and open
+<code>/web/verify.html</code>; it reads the Vulkan PFMs from <code>results/</code>, which are not published.</p>
+<div id="out">running…</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
+<script>window.THREE || document.write('<script src="vendor/three.min.js"><\/script>')</script>
+<script src="data/basis.js"></script>
+<script src="js/feather_shader.js"></script>
+<script src="js/spectral.js"></script>
+<script src="js/feather_pass.js"></script>
+<script>
+{
+  const out = document.getElementById('out');
+  const lines = [];
+  const show = () => { out.innerHTML = lines.join(''); };
+  const W = 1920, H = 1080;
+
+  async function readPfm(url) {
+    const buf = await (await fetch(url)).arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let pos = 0, fields = [];
+    while (fields.length < 4) { // "PF", width, height, scale (whitespace separated)
+      let s = '';
+      while (bytes[pos] <= 32) pos++;
+      while (bytes[pos] > 32) s += String.fromCharCode(bytes[pos++]);
+      fields.push(s);
+    }
+    pos++; // single whitespace after the scale
+    const w = +fields[1], h = +fields[2], little = +fields[3] < 0;
+    const dv = new DataView(buf, pos);
+    const img = new Float32Array(w * h * 3);
+    for (let y = 0; y < h; y++) // PFM rows are bottom-to-top; store top-to-bottom
+      for (let x = 0; x < w * 3; x++) img[(h - 1 - y) * w * 3 + x] = dv.getFloat32((y * w * 3 + x) * 4, little);
+    return { w, h, img };
+  }
+
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: false, preserveDrawingBuffer: false });
+  THREE.ColorManagement.enabled = false;
+  renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+  document.body.appendChild(renderer.domElement);
+  const gl = renderer.getContext();
+  const pass = new FeatherPassJS.FeatherPass(renderer, FEATHER_DATA);
+  const D = FEATHER_DATA;
+  const frame = FeatherPassJS.cameraFrame(new THREE.Vector3(...D.camera.eye), new THREE.Vector3(...D.camera.target));
+  const target = new THREE.WebGLRenderTarget(W, H, { type: THREE.FloatType, format: THREE.RGBAFormat, depthBuffer: false,
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+
+  function renderLinear(name, grid, n) {
+    pass.render({ name, grid, n, frame, fullW: W, fullH: H, mode: 1, target, clear: true });
+    const px = new Float32Array(W * H * 4);
+    renderer.readRenderTargetPixels(target, 0, 0, W, H, px);
+    const img = new Float32Array(W * H * 3); // flip to top-to-bottom, drop alpha
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++)
+      for (let c = 0; c < 3; c++) img[((H - 1 - y) * W + x) * 3 + c] = px[(y * W + x) * 4 + c];
+    return img;
+  }
+  // scripts/eval.py relative_rmse: sqrt(sum (t - r)^2 / sum r^2) over all pixels and channels
+  function relRmse(t, r) { let a = 0, b = 0; for (let i = 0; i < r.length; i++) { const d = t[i] - r[i]; a += d * d; b += r[i] * r[i]; } return Math.sqrt(a / b); }
+
+  (async () => {
+    lines.push(`<p>${gl.getParameter(gl.VERSION)} · ${(gl.getExtension('WEBGL_debug_renderer_info') && gl.getParameter(0x9246)) || ''}</p>`);
+    // 1) image parity: web N=50 uniform vs Vulkan gpu_n50.pfm (same scene, camera, resolution, basis)
+    const cases = [
+      ['default_airy', '../results/gpu/gpu_n50.pfm'],
+      ['default_multilayer', '../results/multilayer/gpu/gpu_n50.pfm'],
+      ['rockdove', '../results/species/rockdove_uniform/gpu/gpu_n50.pfm'],
+      ['starling', '../results/species/starling_uniform/gpu/gpu_n50.pfm'],
+      ['bronzewing', '../results/species/bronzewing_uniform/gpu/gpu_n50.pfm'],
+    ];
+    lines.push('<table><tr><th>material (N = 50, uniform)</th><th>relRMSE web vs Vulkan</th><th>pass (≤ 0.5 %)</th></tr>');
+    let allOk = true;
+    for (const [name, url] of cases) {
+      let cell;
+      try {
+        const ref = await readPfm(url);
+        if (ref.w !== W || ref.h !== H) throw new Error(`size ${ref.w}x${ref.h}`);
+        const web = renderLinear(name, 'uniform', 50);
+        const e = relRmse(web, ref.img);
+        const ok = e <= 0.005; allOk = allOk && ok;
+        cell = `<td>${(100 * e).toFixed(4)} %</td><td class="${ok ? 'ok' : 'bad'}">${ok ? 'yes' : 'NO'}</td>`;
+      } catch (err) { allOk = false; cell = `<td colspan="2" class="bad">${String(err.message || err)}</td>`; }
+      lines.push(`<tr><td>${name}</td>${cell}</tr>`); show();
+    }
+    lines.push('</table>');
+    // 2) JS reflectance peaks vs tests/brdf_tests.cpp (0 and 45 deg, 0.5 nm search, same windows)
+    const peaks = [['rockdove', 480, 580, 527.5, 469.5], ['starling', 430, 580, 512, 455.5], ['bronzewing', 560, 760, 655.5, 591.5]];
+    lines.push('<table><tr><th>species</th><th>peak 0° (C++)</th><th>peak 45° (C++)</th><th>match</th></tr>');
+    for (const [name, lo, hi, p0c, p45c] of peaks) {
+      const m = D.materials[name];
+      const p0 = Spectral.peakIn(m, 1.0, lo, hi), p45 = Spectral.peakIn(m, Math.cos(Math.PI / 4), lo - 80, hi);
+      const ok = p0 === p0c && p45 === p45c; allOk = allOk && ok;
+      lines.push(`<tr><td>${name}</td><td>${p0} (${p0c})</td><td>${p45} (${p45c})</td><td class="${ok ? 'ok' : 'bad'}">${ok ? 'yes' : 'NO'}</td></tr>`);
+    }
+    lines.push('</table>');
+    lines.push(`<p id="verdict" class="${allOk ? 'ok' : 'bad'}">${allOk ? 'ALL CHECKS PASS' : 'SOME CHECKS FAIL'}</p>`);
+    show();
+    window.VERIFY_DONE = { allOk, text: out.innerText };
+  })();
+}
+</script>
+</body>
+</html>
