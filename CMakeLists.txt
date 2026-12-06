@@ -59,6 +59,9 @@ if(BUILD_TESTING)
   add_test(NAME reference_smoke COMMAND feather-reference --out ${CMAKE_CURRENT_BINARY_DIR}/Testing/reference/smoke.pfm
     --width 64 --height 36 --threads 2)
   set_tests_properties(reference_smoke PROPERTIES LABELS cpu TIMEOUT 30)
+  add_test(NAME export_basis COMMAND ${CMAKE_COMMAND} -DREFERENCE=$<TARGET_FILE:feather-reference>
+    -DOUT=${CMAKE_CURRENT_BINARY_DIR}/Testing/export/basis.json -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/export_basis.cmake)
+  set_tests_properties(export_basis PROPERTIES LABELS cpu TIMEOUT 60)
   add_test(NAME generator COMMAND ${CMAKE_COMMAND}
     -DGENERATOR=$<TARGET_FILE:feather-data> -DOUT=${CMAKE_CURRENT_BINARY_DIR}/Testing/generated
     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/generator_smoke.cmake)
