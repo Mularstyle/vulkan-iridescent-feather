@@ -1,12 +1,22 @@
 #include "renderer/viewer.hpp"
+#include "core/pfm.hpp"
+#include "core/scene.hpp"
+#include "renderer/feather_pass.hpp"
 #include <vulkan/vulkan.h>
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #include <VkBootstrap.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <numeric>
+#include <sstream>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -31,12 +41,38 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debugMessage(VkDebugUtilsMessageSeverityFlagBitsE
         std::cerr << (validation ? "[validation] " : "[loader] ") << message->pMessage << '\n';
     return VK_FALSE;
 }
+#ifndef FEATHER_BUILD_TYPE
+#define FEATHER_BUILD_TYPE "unknown"
+#endif
 struct Frame {
     VkCommandPool pool{};
     VkCommandBuffer command{};
     VkSemaphore acquired{};
     VkFence fence{};
+    bool timed = false; // timestamps of this slot were written by its last submission
 };
+struct TimingStats { double mean = 0, median = 0, min = 0, max = 0, stddev = 0; };
+TimingStats summarize(std::vector<double> ms) {
+    TimingStats t;
+    if (ms.empty()) return t;
+    std::sort(ms.begin(), ms.end());
+    t.min = ms.front();
+    t.max = ms.back();
+    t.median = ms.size() % 2 ? ms[ms.size() / 2] : 0.5 * (ms[ms.size() / 2 - 1] + ms[ms.size() / 2]);
+    t.mean = std::accumulate(ms.begin(), ms.end(), 0.0) / ms.size();
+    double var = 0;
+    for (double x : ms) var += (x - t.mean) * (x - t.mean);
+    t.stddev = std::sqrt(var / ms.size());
+    return t;
+}
+std::string driverString(const VkPhysicalDeviceProperties& p) {
+    std::ostringstream out;
+    const auto v = p.driverVersion;
+    if (p.vendorID == 0x10DE) out << ((v >> 22) & 0x3ff) << '.' << ((v >> 14) & 0xff); // NVIDIA packing
+    else out << VK_API_VERSION_MAJOR(v) << '.' << VK_API_VERSION_MINOR(v) << '.' << VK_API_VERSION_PATCH(v);
+    return out.str();
+}
+constexpr std::array<std::uint32_t, 5> kKeySamples{8, 16, 32, 50, 401};
 
 class Viewer {
 public:
@@ -51,14 +87,20 @@ public:
         glfwReady_ = true;
         if (!glfwVulkanSupported()) throw std::runtime_error("Vulkan loader/driver is unavailable");
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-        window_ = glfwCreateWindow(options_.width, options_.height, "Vulkan Iridescent Feather - Week 1", nullptr, nullptr);
+        benchmark_ = !options_.benchmarkDir.empty();
+        if (benchmark_) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE); // offscreen: window only provides a surface for device selection
+        window_ = glfwCreateWindow(options_.width, options_.height, "Vulkan Iridescent Feather", nullptr, nullptr);
         if (!window_) throw std::runtime_error("Window creation failed");
         glfwSetWindowUserPointer(window_, this);
         glfwSetFramebufferSizeCallback(window_, [](GLFWwindow* window, int, int) {
             static_cast<Viewer*>(glfwGetWindowUserPointer(window))->resized_ = true;
         });
         glfwSetKeyCallback(window_, [](GLFWwindow* window, int key, int, int action, int) {
-            if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) glfwSetWindowShouldClose(window, GLFW_TRUE);
+            if (action != GLFW_PRESS) return;
+            auto* self = static_cast<Viewer*>(glfwGetWindowUserPointer(window));
+            if (key == GLFW_KEY_ESCAPE) glfwSetWindowShouldClose(window, GLFW_TRUE);
+            if (key >= GLFW_KEY_1 && key <= GLFW_KEY_5) self->samples_ = kKeySamples[static_cast<std::size_t>(key - GLFW_KEY_1)];
+            if (key == GLFW_KEY_SPACE) self->orbit_ = !self->orbit_;
         });
 
         // vk-bootstrap enables the Windows surface extensions; GLFW owns window creation only.
@@ -85,6 +127,16 @@ public:
         graphics_ = take(device_.get_queue(vkb::QueueType::graphics), "Find graphics queue");
         present_ = take(device_.get_queue(vkb::QueueType::present), "Find present queue");
         graphicsFamily_ = take(device_.get_queue_index(vkb::QueueType::graphics), "Find graphics queue family");
+        timestampValidBits_ = physical_.get_queue_families()[graphicsFamily_].timestampValidBits;
+        if (timestampValidBits_ == 0) throw std::runtime_error("Graphics queue does not support timestamps");
+        timestampPeriodNs_ = physical_.properties.limits.timestampPeriod;
+        featherPass_.create(physical_.physical_device, device_.device, defaultScene());
+        samples_ = options_.samples;
+        VkQueryPoolCreateInfo queryInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        queryInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        queryInfo.queryCount = static_cast<std::uint32_t>(2 * frames_.size());
+        check(vkCreateQueryPool(device_.device, &queryInfo, nullptr, &queries_), "Create timestamp query pool");
+        if (benchmark_) return;
         createSwapchain();
         for (auto& frame : frames_) {
             VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -104,6 +156,7 @@ public:
     }
 
     void run() {
+        if (benchmark_) { runBenchmark(); return; }
         bool resizedOnce = false, minimizedOnce = false, restored = false;
         double minimizedAt = 0.;
         while (!glfwWindowShouldClose(window_) && (options_.frames == 0 || presented_ < options_.frames)) {
@@ -186,10 +239,28 @@ private:
         ++swapchainCount_;
         std::cout << "Swapchain: " << swapchain_.extent.width << 'x' << swapchain_.extent.height << '\n';
     }
-    void record(VkCommandBuffer command, std::uint32_t image) {
+    FeatherPush displayPush() {
+        const auto& config = featherPass_.config(samples_);
+        FeatherPush push = featherPass_.makePush(swapchain_.extent, config, true, kDisplayExposure);
+        const double now = glfwGetTime();
+        if (orbit_) {
+            if (!orbitStarted_) { orbitAngle_ = std::atan2(push.lights[1][2], push.lights[1][0]); orbitStarted_ = true; }
+            orbitAngle_ += 0.6 * (now - lastTime_); // rad/s
+        }
+        lastTime_ = now;
+        if (orbitStarted_) {
+            // Rim light orbits around +Y at its original radius and height, so theta_d (and the film colour) sweeps.
+            const double radius = std::hypot(push.lights[1][0], push.lights[1][2]);
+            push.lights[1][0] = static_cast<float>(radius * std::cos(orbitAngle_));
+            push.lights[1][2] = static_cast<float>(radius * std::sin(orbitAngle_));
+        }
+        return push;
+    }
+    void record(VkCommandBuffer command, std::uint32_t image, std::uint32_t slot) {
         VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         check(vkBeginCommandBuffer(command, &begin), "Begin commands");
+        vkCmdResetQueryPool(command, queries_, 2 * slot, 2);
         VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
         // Chain the layout transition to the acquire semaphore's COLOR_ATTACHMENT_OUTPUT wait.
         barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -218,6 +289,9 @@ private:
         rendering.colorAttachmentCount = 1;
         rendering.pColorAttachments = &color;
         vkCmdBeginRendering(command, &rendering);
+        vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, queries_, 2 * slot);
+        featherPass_.draw(command, swapchain_.image_format, swapchain_.extent, displayPush());
+        vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, queries_, 2 * slot + 1);
         vkCmdEndRendering(command);
 
         barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -233,12 +307,20 @@ private:
         auto& frame = frames_[frameIndex_];
         constexpr auto forever = std::numeric_limits<std::uint64_t>::max();
         check(vkWaitForFences(device_.device, 1, &frame.fence, VK_TRUE, forever), "Wait frame fence");
+        const auto slot = static_cast<std::uint32_t>(frameIndex_);
+        if (frame.timed) {
+            std::array<std::uint64_t, 2> stamps{};
+            check(vkGetQueryPoolResults(device_.device, queries_, 2 * slot, 2, sizeof(stamps), stamps.data(), sizeof(std::uint64_t),
+                                        VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT), "Read frame timestamps");
+            updateTitle(elapsedMs(stamps[0], stamps[1]));
+        }
         std::uint32_t image = 0;
         auto acquired = vkAcquireNextImageKHR(device_.device, swapchain_.swapchain, forever, frame.acquired, VK_NULL_HANDLE, &image);
         if (acquired == VK_ERROR_OUT_OF_DATE_KHR) { createSwapchain(); return; }
         if (acquired != VK_SUBOPTIMAL_KHR) check(acquired, "Acquire swapchain image");
         check(vkResetCommandPool(device_.device, frame.pool, 0), "Reset frame command pool");
-        record(frame.command, image);
+        record(frame.command, image, slot);
+        frame.timed = true;
         check(vkResetFences(device_.device, 1, &frame.fence), "Reset frame fence");
         VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
         wait.semaphore = frame.acquired;
@@ -270,6 +352,203 @@ private:
         if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || acquired == VK_SUBOPTIMAL_KHR || resized_)
             createSwapchain();
     }
+    double elapsedMs(std::uint64_t start, std::uint64_t end) const {
+        const std::uint64_t mask = timestampValidBits_ >= 64 ? ~0ull : ((1ull << timestampValidBits_) - 1);
+        return static_cast<double>((end - start) & mask) * timestampPeriodNs_ * 1e-6;
+    }
+    void updateTitle(double gpuMs) {
+        const double now = glfwGetTime();
+        if (now - lastTitle_ < 0.25) return;
+        lastTitle_ = now;
+        std::ostringstream title;
+        title << "Iridescent Feather | " << samples_ << " spectral samples | GPU " << std::fixed << std::setprecision(3) << gpuMs
+              << " ms | keys 1-5: 8/16/32/50/401, Space: orbit light";
+        glfwSetWindowTitle(window_, title.str().c_str());
+    }
+    void destroyOffscreen() noexcept {
+        if (benchFence_) vkDestroyFence(device_.device, benchFence_, nullptr);
+        if (benchPool_) vkDestroyCommandPool(device_.device, benchPool_, nullptr);
+        destroyBuffer(device_.device, readback_);
+        if (offView_) vkDestroyImageView(device_.device, offView_, nullptr);
+        if (offImage_) vkDestroyImage(device_.device, offImage_, nullptr);
+        if (offMemory_) vkFreeMemory(device_.device, offMemory_, nullptr);
+        benchFence_ = VK_NULL_HANDLE; benchPool_ = VK_NULL_HANDLE; offView_ = VK_NULL_HANDLE;
+        offImage_ = VK_NULL_HANDLE; offMemory_ = VK_NULL_HANDLE;
+    }
+    static constexpr VkFormat kOffscreenFormat = VK_FORMAT_R32G32B32A32_SFLOAT; // linear float radiance, no clamping
+    void createOffscreen(VkExtent2D extent) {
+        VkImageCreateInfo image{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+        image.imageType = VK_IMAGE_TYPE_2D;
+        image.format = kOffscreenFormat;
+        image.extent = {extent.width, extent.height, 1};
+        image.mipLevels = 1;
+        image.arrayLayers = 1;
+        image.samples = VK_SAMPLE_COUNT_1_BIT;
+        image.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        check(vkCreateImage(device_.device, &image, nullptr, &offImage_), "Create offscreen image");
+        VkMemoryRequirements req{};
+        vkGetImageMemoryRequirements(device_.device, offImage_, &req);
+        VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        alloc.allocationSize = req.size;
+        alloc.memoryTypeIndex = findMemoryType(physical_.physical_device, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (alloc.memoryTypeIndex == UINT32_MAX) throw std::runtime_error("No device-local memory for offscreen image");
+        check(vkAllocateMemory(device_.device, &alloc, nullptr, &offMemory_), "Allocate offscreen image memory");
+        check(vkBindImageMemory(device_.device, offImage_, offMemory_, 0), "Bind offscreen image memory");
+        VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        view.image = offImage_;
+        view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view.format = kOffscreenFormat;
+        view.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        check(vkCreateImageView(device_.device, &view, nullptr, &offView_), "Create offscreen image view");
+        readback_ = createHostBuffer(physical_.physical_device, device_.device,
+                                     static_cast<VkDeviceSize>(extent.width) * extent.height * 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
+        VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        pool.queueFamilyIndex = graphicsFamily_;
+        check(vkCreateCommandPool(device_.device, &pool, nullptr, &benchPool_), "Create benchmark command pool");
+        VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        allocate.commandPool = benchPool_;
+        allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocate.commandBufferCount = 1;
+        check(vkAllocateCommandBuffers(device_.device, &allocate, &benchCommand_), "Allocate benchmark command buffer");
+        VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        check(vkCreateFence(device_.device, &fence, nullptr, &benchFence_), "Create benchmark fence");
+    }
+    // One offscreen frame: [timestamp] render fullscreen pass [timestamp] (+ copy to readback buffer when requested).
+    void recordOffscreen(VkExtent2D extent, const FeatherPush& push, bool readback) {
+        VkCommandBuffer command = benchCommand_;
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        check(vkBeginCommandBuffer(command, &begin), "Begin benchmark commands");
+        vkCmdResetQueryPool(command, queries_, 0, 2);
+        VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        // Previous frame may have read the image with a copy; contents are discarded (UNDEFINED) and fully rewritten.
+        barrier.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = offImage_;
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dependency.imageMemoryBarrierCount = 1;
+        dependency.pImageMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(command, &dependency);
+
+        VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        color.imageView = offView_;
+        color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; // every pixel is written by the fullscreen triangle
+        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        rendering.renderArea = {{0, 0}, extent};
+        rendering.layerCount = 1;
+        rendering.colorAttachmentCount = 1;
+        rendering.pColorAttachments = &color;
+        vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, queries_, 0);
+        vkCmdBeginRendering(command, &rendering);
+        featherPass_.draw(command, kOffscreenFormat, extent, push);
+        vkCmdEndRendering(command);
+        vkCmdWriteTimestamp2(command, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, queries_, 1);
+
+        if (readback) {
+            barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+            barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+            barrier.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            vkCmdPipelineBarrier2(command, &dependency);
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {extent.width, extent.height, 1};
+            vkCmdCopyImageToBuffer(command, offImage_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback_.buffer, 1, &region);
+            VkBufferMemoryBarrier2 toHost{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+            toHost.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            toHost.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            toHost.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+            toHost.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+            toHost.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toHost.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toHost.buffer = readback_.buffer;
+            toHost.size = VK_WHOLE_SIZE;
+            VkDependencyInfo hostDependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+            hostDependency.bufferMemoryBarrierCount = 1;
+            hostDependency.pBufferMemoryBarriers = &toHost;
+            vkCmdPipelineBarrier2(command, &hostDependency);
+        }
+        check(vkEndCommandBuffer(command), "End benchmark commands");
+    }
+    double submitAndTime() {
+        VkCommandBufferSubmitInfo command{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        command.commandBuffer = benchCommand_;
+        VkSubmitInfo2 submit{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        submit.commandBufferInfoCount = 1;
+        submit.pCommandBufferInfos = &command;
+        check(vkQueueSubmit2(graphics_, 1, &submit, benchFence_), "Submit benchmark frame");
+        check(vkWaitForFences(device_.device, 1, &benchFence_, VK_TRUE, std::numeric_limits<std::uint64_t>::max()), "Wait benchmark frame");
+        check(vkResetFences(device_.device, 1, &benchFence_), "Reset benchmark fence");
+        std::array<std::uint64_t, 2> stamps{};
+        check(vkGetQueryPoolResults(device_.device, queries_, 0, 2, sizeof(stamps), stamps.data(), sizeof(std::uint64_t),
+                                    VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT), "Read benchmark timestamps");
+        check(vkResetCommandPool(device_.device, benchPool_, 0), "Reset benchmark command pool");
+        return elapsedMs(stamps[0], stamps[1]);
+    }
+    void runBenchmark() {
+        namespace fs = std::filesystem;
+        const fs::path dir(options_.benchmarkDir);
+        fs::create_directories(dir);
+        const VkExtent2D extent{static_cast<std::uint32_t>(options_.width), static_cast<std::uint32_t>(options_.height)};
+        createOffscreen(extent);
+        std::ostringstream json;
+        const auto& props = physical_.properties;
+        json << std::setprecision(9) << "{\n"
+             << "  \"generator\": \"feather-viewer --benchmark\",\n"
+             << "  \"gpu\": \"" << props.deviceName << "\",\n"
+             << "  \"vendor_id\": " << props.vendorID << ", \"device_id\": " << props.deviceID << ",\n"
+             << "  \"driver_version\": \"" << driverString(props) << "\", \"driver_version_raw\": " << props.driverVersion << ",\n"
+             << "  \"vulkan_api\": \"" << VK_API_VERSION_MAJOR(props.apiVersion) << '.' << VK_API_VERSION_MINOR(props.apiVersion) << '.'
+             << VK_API_VERSION_PATCH(props.apiVersion) << "\",\n"
+             << "  \"build_type\": \"" << FEATHER_BUILD_TYPE << "\",\n"
+             << "  \"validation\": " << (options_.validation ? "true" : "false") << ",\n"
+             << "  \"presentation\": \"none (offscreen R32G32B32A32_SFLOAT, no swapchain, VSync not involved)\",\n"
+             << "  \"width\": " << extent.width << ", \"height\": " << extent.height << ",\n"
+             << "  \"warmup_frames\": " << options_.warmup << ", \"measured_frames\": " << options_.frames << ",\n"
+             << "  \"timestamp_period_ns\": " << timestampPeriodNs_ << ", \"timestamp_valid_bits\": " << timestampValidBits_ << ",\n"
+             << "  \"timed_region\": \"vkCmdBeginRendering..vkCmdEndRendering of the fullscreen spectral pass (ALL_COMMANDS timestamps)\",\n"
+             << "  \"scene_buffer_device_local\": " << (featherPass_.sceneBufferDeviceLocal() ? "true" : "false") << ",\n"
+             << "  \"configs\": [\n";
+        const auto& configs = featherPass_.configs();
+        for (std::size_t c = 0; c < configs.size(); ++c) {
+            const auto& config = configs[c];
+            const FeatherPush push = featherPass_.makePush(extent, config, false, 1.0f);
+            std::vector<double> ms;
+            const std::uint32_t total = options_.warmup + options_.frames;
+            for (std::uint32_t i = 0; i < total; ++i) {
+                recordOffscreen(extent, push, i + 1 == total);
+                const double t = submitAndTime();
+                if (i >= options_.warmup) ms.push_back(t);
+            }
+            Image image{options_.width, options_.height, std::vector<float>(static_cast<std::size_t>(extent.width) * extent.height * 3)};
+            const float* src = static_cast<const float*>(readback_.mapped);
+            for (std::size_t p = 0; p < static_cast<std::size_t>(extent.width) * extent.height; ++p)
+                for (int ch = 0; ch < 3; ++ch) image.rgb[p * 3 + ch] = src[p * 4 + ch];
+            const std::string file = "gpu_" + config.name + ".pfm";
+            writePfm(dir / file, image);
+            const auto stats = summarize(ms);
+            std::cout << std::fixed << std::setprecision(4) << "GPU " << std::setw(8) << config.name << ": median " << stats.median
+                      << " ms, mean " << stats.mean << " ms, min " << stats.min << " ms, max " << stats.max << " ms -> " << file << '\n';
+            json << "    {\"name\": \"" << config.name << "\", \"samples\": " << config.count << ", \"pfm\": \"" << file
+                 << "\", \"ms_mean\": " << stats.mean << ", \"ms_median\": " << stats.median << ", \"ms_min\": " << stats.min
+                 << ", \"ms_max\": " << stats.max << ", \"ms_stddev\": " << stats.stddev << "}" << (c + 1 < configs.size() ? "," : "") << "\n";
+        }
+        json << "  ]\n}\n";
+        std::ofstream(dir / "gpu_timings.json") << json.str();
+        std::cout << "Wrote " << (dir / "gpu_timings.json").string() << '\n';
+    }
     void cleanup() noexcept {
         if (device_.device) {
             vkDeviceWaitIdle(device_.device);
@@ -280,6 +559,9 @@ private:
             }
             destroySwapchainResources();
             if (swapchain_.swapchain) vkb::destroy_swapchain(swapchain_);
+            destroyOffscreen();
+            if (queries_) vkDestroyQueryPool(device_.device, queries_, nullptr);
+            featherPass_.destroy(device_.device);
             vkb::destroy_device(device_);
         }
         if (surface_) vkDestroySurfaceKHR(instance_.instance, surface_, nullptr);
@@ -287,9 +569,22 @@ private:
         if (window_) glfwDestroyWindow(window_);
         if (glfwReady_) glfwTerminate();
     }
+    static constexpr float kDisplayExposure = 3.0f;
     Options options_;
     ValidationState& validation_;
-    bool glfwReady_ = false, resized_ = false;
+    bool glfwReady_ = false, resized_ = false, benchmark_ = false, orbit_ = false, orbitStarted_ = false;
+    std::uint32_t samples_ = 16, timestampValidBits_ = 0;
+    float timestampPeriodNs_ = 1.0f;
+    double orbitAngle_ = 0.0, lastTime_ = 0.0, lastTitle_ = 0.0;
+    FeatherPass featherPass_;
+    VkQueryPool queries_{};
+    VkImage offImage_{};
+    VkDeviceMemory offMemory_{};
+    VkImageView offView_{};
+    GpuBuffer readback_{};
+    VkCommandPool benchPool_{};
+    VkCommandBuffer benchCommand_{};
+    VkFence benchFence_{};
     GLFWwindow* window_{};
     vkb::Instance instance_{};
     VkSurfaceKHR surface_{};

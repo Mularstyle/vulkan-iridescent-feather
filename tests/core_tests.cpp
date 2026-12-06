@@ -56,6 +56,13 @@ int main() {
         auto options = feather::parseOptions(args);
         require(options.frames == 90 && options.width == 960 && options.gpuName == "test gpu" && options.exerciseWindow);
     });
+    test("benchmark options parse directory, warm-up, frames and samples", [] {
+        std::array<std::string_view, 8> args{"--benchmark", "out/dir", "--warmup", "0", "--frames", "5", "--samples", "401"};
+        auto options = feather::parseOptions(args);
+        require(options.benchmarkDir == "out/dir" && options.warmup == 0 && options.frames == 5 && options.samples == 401 && !options.sizeSet);
+        std::array bad{std::string_view("--samples"), std::string_view("12")};
+        rejects([&] { feather::parseOptions(bad); });
+    });
     test("bad viewer arguments fail before Vulkan startup", [] {
         for (auto value : {"0", "-1", "abc", "9999999999999999999999999"}) {
             std::array args{std::string_view("--frames"), std::string_view(value)};

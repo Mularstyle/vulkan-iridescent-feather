@@ -1,16 +1,16 @@
 # Vulkan Iridescent Feather Rendering
 
-Computer Graphics term project exploring the minimum spectral sample count that stays within 5% Relative RMSE of a dense numerical reference. Development repository; results are not yet available.
+Computer Graphics term project exploring the minimum spectral sample count that stays within 5% Relative RMSE of a dense numerical reference. Development repository.
 
-## Current milestone: Week 1 foundation
+## Current state
 
-- C++20 / Vulkan 1.3 window, instance, surface, device, swapchain and dynamic-rendering clear pass.
-- Two frames in flight, per-image presentation semaphores, explicit image-layout transitions, resize/minimize/restore and shutdown handling.
+- Spectral thin-film BRDF: single keratin film (Airy reflectance) on a melanin-like absorbing base, GGX specular lobe, small flat diffuse term.
+- Procedural feather vane (ellipse in the plane y = 0) with an analytic chevron ridge normal, two point lights, pinhole camera; no mesh loading.
+- Dense CPU reference (`feather-reference`): 401 wavelengths 380-780 nm at 1 nm, double precision, linear sRGB PFM before tone mapping.
+- Vulkan 1.3 fullscreen fragment shader with the same model in float32 for 8/16/32/50 (and 401) spectral samples; interactive window and offscreen benchmark with GPU timestamp queries and PFM readback.
 - Khronos validation and synchronization validation enabled by default.
-- Deterministic project-owned noise and three synthetic preset descriptions.
-- Double-precision trapezoidal integration with analytic tests for the dense-reference foundation.
 
-The window currently displays a dark teal background. Feather geometry, spectral BRDF, spectral-to-RGB conversion, offline reference images, FLIP integration and benchmark results are not implemented. The current presets are synthetic spectral descriptors for scaffolding, not measured feather materials or a validated appearance model.
+Results are numerical convergence within this model only; nothing is validated against real feathers.
 
 ## Requirements
 
@@ -38,7 +38,7 @@ Release:
 & .\scripts\Run.ps1 -Configuration Release -Frames 90 -ExerciseWindow -GpuName 'NVIDIA GeForce RTX 3050 Laptop GPU'
 ```
 
-Validation remains enabled in Release unless `-NoValidation` is explicitly supplied. This skeleton uses FIFO presentation (VSync); its timings are not benchmark results.
+Validation remains enabled in Release unless `-NoValidation` is explicitly supplied. The interactive window uses FIFO presentation (VSync); use the offscreen `--benchmark` mode for timing.
 
 For direct commands, initialize the current shell first:
 
@@ -50,9 +50,24 @@ ctest --preset debug
 .\build\debug\feather-viewer.exe --frames 90 --exercise-window --validation
 ```
 
-Viewer flags: `--frames 1..1000000`, `--width 64..8192`, `--height 64..8192`, `--gpu-name NAME` (exact device name), `--validation`, `--no-validation`, `--exercise-window`, `--help`. Without `--frames`, the viewer runs interactively. The window diagnostic needs at least 60 frames when a frame limit is specified. Discrete GPUs are preferred, with a suitable integrated fallback.
+Viewer flags: `--frames 1..1000000`, `--width 64..8192`, `--height 64..8192`, `--gpu-name NAME` (exact device name), `--samples 8|16|32|50|401`, `--validation`, `--no-validation`, `--exercise-window`, `--benchmark DIR`, `--warmup N`, `--help`. Without `--frames`, the viewer runs interactively: keys 1-5 select 8/16/32/50/401 spectral samples, Space orbits the rim light, the title shows the GPU time of the spectral pass. The window diagnostic needs at least 60 frames when a frame limit is specified. Discrete GPUs are preferred, with a suitable integrated fallback.
 
 For CPU-only verification on a machine without a desktop Vulkan session, configure `cmake --preset debug -DFEATHER_GPU_TESTS=OFF` and run the normal build/test commands. Re-enable with `-DFEATHER_GPU_TESTS=ON` before GPU validation.
+
+## Reference and benchmark
+
+```powershell
+# Dense CPU reference (401 samples) and optional CPU N-sample images, linear PFM + JSON manifest
+.uildeleaseeather-reference.exe --out resultseference\dense.pfm
+.uildeleaseeather-reference.exe --samples 16 --out results\cpu
+16.pfm
+# Offscreen GPU benchmark, 1920x1080 by default: timestamps per configuration + PFM readback
+.uildeleaseeather-viewer.exe --benchmark results\gpu --no-validation --warmup 20 --frames 200
+# Global relative RMSE (linear RGB) between two PFMs
+.uildeleaseeather-compare.exe results\gpu\gpu_n16.pfm resultseference\dense.pfm
+```
+
+The benchmark renders offscreen (no swapchain, so VSync is not involved) and writes `gpu_timings.json` with GPU, driver, build type, resolution, warm-up and measured frame counts. Use `--no-validation` for timing and a separate validated run for correctness. The `gpu_cpu_parity` test checks that the shader matches the CPU path at equal sample counts (relative RMSE <= 1e-4). `results/` is git-ignored.
 
 ## Generate synthetic inputs
 
@@ -61,8 +76,6 @@ For CPU-only verification on a machine without a desktop Vulkan session, configu
 ```
 
 Outputs are `manifest.json` (algorithm, seed, dimensions, format and three original presets) and `procedural-noise.f32` (row-major IEEE-754 float32, little-endian, values in [0,1)). The generator refuses to overwrite an existing dataset; choose a new output directory. Equal seed/resolution produce equal bytes. Seeds must be nonzero uint32 values; resolution is 1..4096. `generated/` is git-ignored.
-
-`integrateTrapezoid` is tested over 380-780 nm using 401 samples and analytic functions. It is not yet the feather BRDF reference or a color-conversion implementation.
 
 ## Evaluation direction
 

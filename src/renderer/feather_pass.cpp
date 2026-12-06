@@ -1,0 +1,257 @@
+#include "renderer/feather_pass.hpp"
+#include "core/spectral.hpp"
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <numbers>
+#include <stdexcept>
+
+namespace feather {
+namespace {
+// SPIR-V generated at build time by glslc (-mfmt=num), see CMakeLists.txt.
+const std::uint32_t kVertSpv[] = {
+#include "fullscreen.vert.inc"
+};
+const std::uint32_t kFragSpv[] = {
+#include "feather.frag.inc"
+};
+
+VkShaderModule makeModule(VkDevice device, const std::uint32_t* code, std::size_t bytes) {
+    VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    info.codeSize = bytes;
+    info.pCode = code;
+    VkShaderModule module{};
+    checkVk(vkCreateShaderModule(device, &info, nullptr, &module), "Create shader module");
+    return module;
+}
+void put(float* dst, double x, double y = 0.0, double z = 0.0, double w = 0.0) {
+    dst[0] = static_cast<float>(x); dst[1] = static_cast<float>(y);
+    dst[2] = static_cast<float>(z); dst[3] = static_cast<float>(w);
+}
+constexpr std::size_t kHeaderVec4 = 9; // must match the fixed members of SceneData in feather.frag
+}
+
+void checkVk(VkResult result, const char* operation) {
+    if (result != VK_SUCCESS) throw std::runtime_error(std::string(operation) + " failed: VkResult " + std::to_string(result));
+}
+
+std::uint32_t findMemoryType(VkPhysicalDevice physical, std::uint32_t typeBits, VkMemoryPropertyFlags required) {
+    VkPhysicalDeviceMemoryProperties props{};
+    vkGetPhysicalDeviceMemoryProperties(physical, &props);
+    for (std::uint32_t i = 0; i < props.memoryTypeCount; ++i)
+        if ((typeBits & (1u << i)) && (props.memoryTypes[i].propertyFlags & required) == required) return i;
+    return UINT32_MAX;
+}
+
+GpuBuffer createHostBuffer(VkPhysicalDevice physical, VkDevice device, VkDeviceSize size, VkBufferUsageFlags usage,
+                           bool preferDeviceLocal) {
+    GpuBuffer out;
+    out.size = size;
+    VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    info.size = size;
+    info.usage = usage;
+    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    checkVk(vkCreateBuffer(device, &info, nullptr, &out.buffer), "Create buffer");
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(device, out.buffer, &req);
+    constexpr VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    std::uint32_t type = UINT32_MAX;
+    if (preferDeviceLocal) {
+        type = findMemoryType(physical, req.memoryTypeBits, host | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        out.deviceLocal = type != UINT32_MAX;
+    }
+    if (type == UINT32_MAX) type = findMemoryType(physical, req.memoryTypeBits, host);
+    if (type == UINT32_MAX) { vkDestroyBuffer(device, out.buffer, nullptr); throw std::runtime_error("No host-visible memory type"); }
+    VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    alloc.allocationSize = req.size;
+    alloc.memoryTypeIndex = type;
+    if (vkAllocateMemory(device, &alloc, nullptr, &out.memory) != VK_SUCCESS) {
+        vkDestroyBuffer(device, out.buffer, nullptr);
+        throw std::runtime_error("Allocate buffer memory failed");
+    }
+    checkVk(vkBindBufferMemory(device, out.buffer, out.memory, 0), "Bind buffer memory");
+    checkVk(vkMapMemory(device, out.memory, 0, VK_WHOLE_SIZE, 0, &out.mapped), "Map buffer memory");
+    return out;
+}
+
+void destroyBuffer(VkDevice device, GpuBuffer& buffer) noexcept {
+    if (buffer.mapped) vkUnmapMemory(device, buffer.memory);
+    if (buffer.buffer) vkDestroyBuffer(device, buffer.buffer, nullptr);
+    if (buffer.memory) vkFreeMemory(device, buffer.memory, nullptr);
+    buffer = {};
+}
+
+void FeatherPass::create(VkPhysicalDevice physical, VkDevice device, const Scene& scene) {
+    device_ = device;
+    scene_ = scene;
+    // Spectral bases: the four GPU configurations plus the dense grid (GPU float version of the reference).
+    std::vector<SpectralBasis> bases;
+    for (int n : {8, 16, 32, 50}) {
+        bases.push_back(makeSpectralBasis(makeMidpointGrid(n)));
+        configs_.push_back({"n" + std::to_string(n), 0, static_cast<std::uint32_t>(n)});
+    }
+    bases.push_back(makeSpectralBasis(makeDenseGrid()));
+    configs_.push_back({"dense401", 0, static_cast<std::uint32_t>(kDenseSamples)});
+    std::uint32_t total = 0;
+    for (std::size_t i = 0; i < bases.size(); ++i) { configs_[i].offset = total; total += configs_[i].count; }
+
+    std::vector<float> data((kHeaderVec4 + total) * 4, 0.0f);
+    // Camera basis: identical formulas to primaryRay() (scene.cpp), evaluated in double then rounded.
+    const Camera& cam = scene.camera;
+    const Vec3 f = normalize(cam.target - cam.eye);
+    const Vec3 r = normalize(cross(f, cam.up));
+    const Vec3 u = cross(r, f);
+    float* h = data.data();
+    put(h + 0, cam.eye.x, cam.eye.y, cam.eye.z);
+    put(h + 4, r.x, r.y, r.z);
+    put(h + 8, u.x, u.y, u.z);
+    put(h + 12, f.x, f.y, f.z);
+    put(h + 16, std::tan(cam.verticalFovDeg * std::numbers::pi / 360.0));
+    const Vane& vane = scene.vane;
+    put(h + 20, vane.halfLengthX, vane.halfWidthZ, vane.ridgePeriod, vane.ridgeSlope);
+    put(h + 24, std::tan(vane.barbAngleDeg * std::numbers::pi / 180.0));
+    const Material& m = scene.material;
+    put(h + 28, m.film.ambientIndex, m.film.filmIndex, m.film.thicknessNm, m.roughnessAlpha);
+    put(h + 32, m.film.baseIndex.real(), m.film.baseIndex.imag(), m.diffuseAlbedo);
+    float* s = h + kHeaderVec4 * 4;
+    for (const auto& basis : bases)
+        for (std::size_t k = 0; k < basis.lambdaNm.size(); ++k, s += 4)
+            put(s, basis.lambdaNm[k], basis.rgbWeight[k].r, basis.rgbWeight[k].g, basis.rgbWeight[k].b);
+
+    buffer_ = createHostBuffer(physical, device, data.size() * sizeof(float), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+    std::memcpy(buffer_.mapped, data.data(), data.size() * sizeof(float));
+
+    VkDescriptorSetLayoutBinding binding{};
+    binding.binding = 0;
+    binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    binding.descriptorCount = 1;
+    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkDescriptorSetLayoutCreateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    setInfo.bindingCount = 1;
+    setInfo.pBindings = &binding;
+    checkVk(vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &setLayout_), "Create descriptor set layout");
+    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+    VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    poolInfo.maxSets = 1;
+    poolInfo.poolSizeCount = 1;
+    poolInfo.pPoolSizes = &poolSize;
+    checkVk(vkCreateDescriptorPool(device, &poolInfo, nullptr, &pool_), "Create descriptor pool");
+    VkDescriptorSetAllocateInfo allocInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    allocInfo.descriptorPool = pool_;
+    allocInfo.descriptorSetCount = 1;
+    allocInfo.pSetLayouts = &setLayout_;
+    checkVk(vkAllocateDescriptorSets(device, &allocInfo, &set_), "Allocate descriptor set");
+    VkDescriptorBufferInfo bufferInfo{buffer_.buffer, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    write.dstSet = set_;
+    write.dstBinding = 0;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    write.pBufferInfo = &bufferInfo;
+    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+
+    VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(FeatherPush)};
+    VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layoutInfo.setLayoutCount = 1;
+    layoutInfo.pSetLayouts = &setLayout_;
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &range;
+    checkVk(vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout_), "Create pipeline layout");
+    vert_ = makeModule(device, kVertSpv, sizeof(kVertSpv));
+    frag_ = makeModule(device, kFragSpv, sizeof(kFragSpv));
+}
+
+VkPipeline FeatherPass::pipelineFor(VkFormat format) {
+    if (auto it = pipelines_.find(format); it != pipelines_.end()) return it->second;
+    std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
+    stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert_, "main", nullptr};
+    stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag_, "main", nullptr};
+    VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    viewport.viewportCount = 1;
+    viewport.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode = VK_CULL_MODE_NONE;
+    raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    raster.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendAttachmentState blendAttachment{};
+    blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    blend.attachmentCount = 1;
+    blend.pAttachments = &blendAttachment;
+    std::array<VkDynamicState, 2> dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynamic.dynamicStateCount = static_cast<std::uint32_t>(dynamicStates.size());
+    dynamic.pDynamicStates = dynamicStates.data();
+    VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    rendering.colorAttachmentCount = 1;
+    rendering.pColorAttachmentFormats = &format;
+    VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    info.pNext = &rendering;
+    info.stageCount = static_cast<std::uint32_t>(stages.size());
+    info.pStages = stages.data();
+    info.pVertexInputState = &vertexInput;
+    info.pInputAssemblyState = &assembly;
+    info.pViewportState = &viewport;
+    info.pRasterizationState = &raster;
+    info.pMultisampleState = &multisample;
+    info.pColorBlendState = &blend;
+    info.pDynamicState = &dynamic;
+    info.layout = layout_;
+    VkPipeline pipeline{};
+    checkVk(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline), "Create graphics pipeline");
+    pipelines_[format] = pipeline;
+    return pipeline;
+}
+
+void FeatherPass::draw(VkCommandBuffer command, VkFormat format, VkExtent2D extent, const FeatherPush& push) {
+    VkViewport vp{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f};
+    VkRect2D scissor{{0, 0}, extent};
+    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineFor(format));
+    vkCmdSetViewport(command, 0, 1, &vp);
+    vkCmdSetScissor(command, 0, 1, &scissor);
+    vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set_, 0, nullptr);
+    vkCmdPushConstants(command, layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(FeatherPush), &push);
+    vkCmdDraw(command, 3, 1, 0, 0);
+}
+
+FeatherPush FeatherPass::makePush(VkExtent2D extent, const SpectralConfig& config, bool toneMap, float exposure) const {
+    FeatherPush push;
+    push.width = extent.width;
+    push.height = extent.height;
+    push.sampleOffset = config.offset;
+    push.sampleCount = config.count;
+    for (std::size_t i = 0; i < 2; ++i) {
+        const auto& light = scene_.lights[i];
+        put(push.lights[i], light.position.x, light.position.y, light.position.z, light.intensity);
+    }
+    push.toneMap = toneMap ? 1u : 0u;
+    push.exposure = exposure;
+    return push;
+}
+
+const SpectralConfig& FeatherPass::config(std::uint32_t samples) const {
+    for (const auto& c : configs_) if (c.count == samples) return c;
+    throw std::invalid_argument("No spectral configuration with " + std::to_string(samples) + " samples");
+}
+
+void FeatherPass::destroy(VkDevice device) noexcept {
+    for (auto& [format, pipeline] : pipelines_) vkDestroyPipeline(device, pipeline, nullptr);
+    pipelines_.clear();
+    if (frag_) vkDestroyShaderModule(device, frag_, nullptr);
+    if (vert_) vkDestroyShaderModule(device, vert_, nullptr);
+    if (layout_) vkDestroyPipelineLayout(device, layout_, nullptr);
+    if (pool_) vkDestroyDescriptorPool(device, pool_, nullptr);
+    if (setLayout_) vkDestroyDescriptorSetLayout(device, setLayout_, nullptr);
+    destroyBuffer(device, buffer_);
+    frag_ = vert_ = VK_NULL_HANDLE;
+    layout_ = VK_NULL_HANDLE;
+    pool_ = VK_NULL_HANDLE;
+    setLayout_ = VK_NULL_HANDLE;
+}
+}

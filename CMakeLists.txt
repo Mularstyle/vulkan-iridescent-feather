@@ -15,10 +15,28 @@ add_executable(feather-data tools/data_main.cpp)
 target_link_libraries(feather-data PRIVATE feather-numerics)
 add_executable(feather-reference tools/reference_main.cpp)
 target_link_libraries(feather-reference PRIVATE feather-numerics)
-add_executable(feather-viewer src/app/main.cpp src/app/options.cpp src/renderer/viewer.cpp)
-target_include_directories(feather-viewer PRIVATE src)
-target_link_libraries(feather-viewer PRIVATE glfw vk-bootstrap::vk-bootstrap Vulkan::Vulkan)
-foreach(target feather-numerics feather-data feather-reference feather-viewer)
+add_executable(feather-compare tools/compare_main.cpp)
+target_link_libraries(feather-compare PRIVATE feather-numerics)
+# GLSL -> SPIR-V at build time; embedded into the viewer as uint32 arrays (glslc -mfmt=num).
+find_program(FEATHER_GLSLC NAMES glslc HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin" REQUIRED)
+set(FEATHER_SHADER_OUT ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+set(FEATHER_SHADER_INCS)
+foreach(shader fullscreen.vert feather.frag)
+  set(out ${FEATHER_SHADER_OUT}/${shader}.inc)
+  add_custom_command(OUTPUT ${out}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${FEATHER_SHADER_OUT}
+    COMMAND ${FEATHER_GLSLC} --target-env=vulkan1.3 -O -Werror -mfmt=num -o ${out} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}
+    COMMENT "glslc ${shader}" VERBATIM)
+  list(APPEND FEATHER_SHADER_INCS ${out})
+endforeach()
+add_custom_target(feather-shaders DEPENDS ${FEATHER_SHADER_INCS})
+add_executable(feather-viewer src/app/main.cpp src/app/options.cpp src/renderer/viewer.cpp src/renderer/feather_pass.cpp)
+add_dependencies(feather-viewer feather-shaders)
+target_include_directories(feather-viewer PRIVATE src ${FEATHER_SHADER_OUT})
+target_compile_definitions(feather-viewer PRIVATE FEATHER_BUILD_TYPE="$<CONFIG>")
+target_link_libraries(feather-viewer PRIVATE feather-numerics glfw vk-bootstrap::vk-bootstrap Vulkan::Vulkan)
+foreach(target feather-numerics feather-data feather-reference feather-compare feather-viewer)
   if(MSVC)
     target_compile_options(${target} PRIVATE /W4 /permissive- /Zc:__cplusplus)
   else()
@@ -58,5 +76,10 @@ if(BUILD_TESTING)
     set_tests_properties(viewer_smoke PROPERTIES LABELS gpu RUN_SERIAL TRUE TIMEOUT 30)
     add_test(NAME viewer_bad_gpu COMMAND feather-viewer --frames 1 --gpu-name definitely-not-a-real-gpu)
     set_tests_properties(viewer_bad_gpu PROPERTIES LABELS gpu RUN_SERIAL TRUE TIMEOUT 15 WILL_FAIL TRUE)
+    add_test(NAME gpu_cpu_parity COMMAND ${CMAKE_COMMAND}
+      -DVIEWER=$<TARGET_FILE:feather-viewer> -DREFERENCE=$<TARGET_FILE:feather-reference>
+      -DCOMPARE=$<TARGET_FILE:feather-compare> -DOUT=${CMAKE_CURRENT_BINARY_DIR}/Testing/gpu_parity
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/gpu_parity.cmake)
+    set_tests_properties(gpu_cpu_parity PROPERTIES LABELS gpu RUN_SERIAL TRUE TIMEOUT 120)
   endif()
 endif()
