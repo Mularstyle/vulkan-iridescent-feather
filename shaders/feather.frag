@@ -39,6 +39,10 @@ layout(push_constant, std430) uniform Push {
 const float PI = 3.14159265358979;
 // Reflectance model, fixed per pipeline (specialization constant): 0 = single Airy film, 1 = multilayer.
 layout(constant_id = 0) const uint MODEL = 0u;
+// Multilayer layer count, fixed per pipeline (specialization constant). A compile-time bound lets the compiler unroll
+// the layer loops and keep the Stack arrays in registers; with the runtime count from the scene buffer the arrays were
+// dynamically indexed and went to local memory (driver statistics: 640 B local memory, 168 registers).
+layout(constant_id = 1) const int LAYERS = 7;
 
 // ---- complex numbers as vec2 (re, im) ----
 vec2 cmul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
@@ -96,34 +100,32 @@ float filmReflectance(Film f, float lambdaNm) {
 // ---- multilayer (thinfilm.cpp prepareStack / StackAtAngle::reflectance) ----
 // Recursive Airy (Rouard) = transfer-matrix reflection: R_L = r_{L,L+1};
 // R_{j-1} = (r_{j-1,j} + R_j e^{i delta_j}) / (1 + r_{j-1,j} R_j e^{i delta_j}), delta_j = 4 pi n_j d_j cos(theta_j) / lambda.
-const int MAX_LAYERS = 12;
-struct Stack { int count; vec2 rs[MAX_LAYERS + 1]; vec2 rp[MAX_LAYERS + 1]; vec2 phaseNm[MAX_LAYERS]; };
-Stack prepareStack(float cosTheta0, float thicknessScale) {
-    Stack st;
-    st.count = int(scene.ids.y);
+// Angle-dependent stack state of the current shading point/light (private globals: GLSL forbids initialising a struct
+// whose arrays are sized by a specialization constant). r_{j,j+1} for s and p, and 4 pi n_j d_j cos(theta_j) [nm].
+vec2 stRs[LAYERS + 1], stRp[LAYERS + 1], stPhaseNm[LAYERS];
+void prepareStack(float cosTheta0, float thicknessScale) {
     float c0 = clamp(cosTheta0, 0.0, 1.0);
     float s = scene.substrate.z * sqrt(max(0.0, 1.0 - c0 * c0));
     vec2 nPrev = vec2(scene.substrate.z, 0.0), cosPrev = vec2(c0, 0.0);
-    for (int j = 0; j <= st.count; ++j) {
-        bool sub = j == st.count;
+    for (int j = 0; j <= LAYERS; ++j) {
+        bool sub = j == LAYERS;
         vec2 n = sub ? scene.substrate.xy : scene.layers[j].xy;
         vec2 c = cosInMedium(n, s);
-        st.rs[j] = fresnelS(nPrev, cosPrev, n, c);
-        st.rp[j] = fresnelP(nPrev, cosPrev, n, c);
-        if (!sub) st.phaseNm[j] = 4.0 * PI * cmul(n, c) * (scene.layers[j].z * thicknessScale);
+        stRs[j] = fresnelS(nPrev, cosPrev, n, c);
+        stRp[j] = fresnelP(nPrev, cosPrev, n, c);
+        if (!sub) stPhaseNm[j] = 4.0 * PI * cmul(n, c) * (scene.layers[j].z * thicknessScale);
         nPrev = n;
         cosPrev = c;
     }
-    return st;
 }
-float stackReflectance(Stack st, float lambdaNm) {
-    vec2 Rs = st.rs[st.count], Rp = st.rp[st.count];
-    for (int j = st.count - 1; j >= 0; --j) {
-        vec2 delta = st.phaseNm[j] / lambdaNm;
+float stackReflectance(float lambdaNm) {
+    vec2 Rs = stRs[LAYERS], Rp = stRp[LAYERS];
+    for (int j = LAYERS - 1; j >= 0; --j) {
+        vec2 delta = stPhaseNm[j] / lambdaNm;
         vec2 e = exp(-delta.y) * vec2(cos(delta.x), sin(delta.x)); // e^{i delta}, damped when the layer absorbs
         vec2 a = cmul(Rs, e), b = cmul(Rp, e);
-        Rs = cdiv(st.rs[j] + a, vec2(1.0, 0.0) + cmul(st.rs[j], a));
-        Rp = cdiv(st.rp[j] + b, vec2(1.0, 0.0) + cmul(st.rp[j], b));
+        Rs = cdiv(stRs[j] + a, vec2(1.0, 0.0) + cmul(stRs[j], a));
+        Rp = cdiv(stRp[j] + b, vec2(1.0, 0.0) + cmul(stRp[j], b));
     }
     return 0.5 * (dot(Rs, Rs) + dot(Rp, Rp));
 }
@@ -257,10 +259,10 @@ vec3 shadeRay(vec3 origin, vec3 dir) {
         float irradiance = s.coverage * pc.lights[li].w * cosI / dist2;
         uint first = pc.frame.z, count = pc.frame.w;
         if (MODEL == 1u) {
-            Stack st = prepareStack(dot(l, h), s.thicknessScale);
+            prepareStack(dot(l, h), s.thicknessScale);
             for (uint k = 0u; k < count; ++k) {
                 vec4 smp = scene.samples[first + k];
-                float radiance = (diffuse + specularScale * stackReflectance(st, smp.x)) * irradiance;
+                float radiance = (diffuse + specularScale * stackReflectance(smp.x)) * irradiance;
                 rgb += radiance * smp.yzw;
             }
         } else {

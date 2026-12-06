@@ -143,6 +143,12 @@ public:
             .set_required_features_13(features);
         if (!options_.gpuName.empty()) selector.set_name(options_.gpuName);
         physical_ = take(selector.select(), "Select suitable GPU (check --gpu-name and Vulkan 1.3 features)");
+        // Optional profiling support: driver statistics (registers, spills) of the compiled shader for the benchmark.
+        VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR executableFeatures{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
+        executableFeatures.pipelineExecutableInfo = VK_TRUE;
+        pipelineStatistics_ = physical_.enable_extension_if_present(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME) &&
+                              physical_.enable_extension_features_if_present(executableFeatures);
         std::cout << "GPU: " << physical_.properties.deviceName << '\n';
         std::cout << "Validation: " << (options_.validation ? "enabled (including synchronization)" : "disabled") << '\n';
         device_ = take(vkb::DeviceBuilder(physical_).build(), "Create logical device");
@@ -154,6 +160,7 @@ public:
         timestampPeriodNs_ = physical_.properties.limits.timestampPeriod;
         Scene scene = defaultScene();
         scene.material.model = options_.multilayer ? FilmModel::Multilayer : FilmModel::Airy;
+        featherPass_.setCaptureStatistics(pipelineStatistics_);
         featherPass_.create(physical_.physical_device, device_.device, scene,
                             gridFromName(options_.grid));
         samples_ = options_.samples;
@@ -551,6 +558,8 @@ private:
         fs::create_directories(dir);
         const VkExtent2D extent{static_cast<std::uint32_t>(options_.width), static_cast<std::uint32_t>(options_.height)};
         createOffscreen(extent);
+        const std::string shaderStats = featherPass_.pipelineStatisticsJson(kOffscreenFormat, featherPass_.multilayer());
+        std::cout << "Fragment shader statistics: " << shaderStats << '\n';
         std::ostringstream json;
         const auto& props = physical_.properties;
         json << std::setprecision(9) << "{\n"
@@ -570,6 +579,7 @@ private:
              << "  \"timestamp_period_ns\": " << timestampPeriodNs_ << ", \"timestamp_valid_bits\": " << timestampValidBits_ << ",\n"
              << "  \"timed_region\": \"vkCmdBeginRendering..vkCmdEndRendering of the fullscreen spectral pass (ALL_COMMANDS timestamps)\",\n"
              << "  \"scene_buffer_device_local\": " << (featherPass_.sceneBufferDeviceLocal() ? "true" : "false") << ",\n"
+             << "  \"pipeline_statistics\": " << shaderStats << ",\n"
              << "  \"configs\": [\n";
         const auto& configs = featherPass_.configs();
         for (std::size_t c = 0; c < configs.size(); ++c) {
@@ -630,6 +640,7 @@ private:
     double lastCursorX_ = 0.0, lastCursorY_ = 0.0;
     double camYaw_ = 0.0, camPitch_ = 0.0, camDistance_ = 1.0; // orbit camera state [rad, rad, feather units]
     FeatherPass featherPass_;
+    bool pipelineStatistics_ = false; // VK_KHR_pipeline_executable_properties enabled
     VkQueryPool queries_{};
     VkImage offImage_{};
     VkDeviceMemory offMemory_{};

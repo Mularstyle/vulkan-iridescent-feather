@@ -59,6 +59,11 @@ public:
     const SpectralConfig& config(std::uint32_t samples) const;
     bool sceneBufferDeviceLocal() const { return buffer_.deviceLocal; }
     GridKind grid() const { return grid_; }
+    // Profiling: when the device enabled VK_KHR_pipeline_executable_properties, pipelines are created with
+    // CAPTURE_STATISTICS and pipelineStatisticsJson() returns the driver's per-stage statistics (e.g. register count,
+    // local memory / spill sizes on NVIDIA) for the fragment shader as a JSON object. Call before the first draw.
+    void setCaptureStatistics(bool on) { captureStatistics_ = on; }
+    std::string pipelineStatisticsJson(VkFormat format, bool multilayer);
     bool multilayer() const { return multilayer_; }
     void setMultilayer(bool on) { multilayer_ = on; }
 
@@ -78,6 +83,7 @@ private:
     std::vector<SpectralConfig> configs_;
     bool multilayer_ = false;
     GridKind grid_ = GridKind::Midpoint;
+    bool captureStatistics_ = false;
 };
 constexpr std::uint32_t kPushToneMap = 1u;
 }

@@ -2,6 +2,8 @@
 #include "core/sample_basis.hpp"
 #include "core/spectral.hpp"
 #include <array>
+#include <cstddef>
+#include <sstream>
 #include <cmath>
 #include <cstring>
 #include <numbers>
@@ -171,9 +173,11 @@ VkPipeline FeatherPass::pipelineFor(VkFormat format, bool multilayer) {
     const auto key = std::make_pair(format, multilayer);
     if (auto it = pipelines_.find(key); it != pipelines_.end()) return it->second;
     // constant_id 0 in feather.frag: MODEL (0 = single Airy film, 1 = multilayer).
-    const std::uint32_t model = multilayer ? 1u : 0u;
-    const VkSpecializationMapEntry entry{0, 0, sizeof(model)};
-    const VkSpecializationInfo specialization{1, &entry, sizeof(model), &model};
+    // constant_id 1: LAYERS, the multilayer layer count (compile-time loop bound, see feather.frag).
+    struct { std::uint32_t model; std::int32_t layers; } constants{multilayer ? 1u : 0u, scene_.material.stack.layerCount};
+    const std::array<VkSpecializationMapEntry, 2> entries{{{0, offsetof(decltype(constants), model), sizeof(std::uint32_t)},
+                                                           {1, offsetof(decltype(constants), layers), sizeof(std::int32_t)}}};
+    const VkSpecializationInfo specialization{static_cast<std::uint32_t>(entries.size()), entries.data(), sizeof(constants), &constants};
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert_, "main", nullptr};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag_, "main", &specialization};
@@ -214,10 +218,52 @@ VkPipeline FeatherPass::pipelineFor(VkFormat format, bool multilayer) {
     info.pColorBlendState = &blend;
     info.pDynamicState = &dynamic;
     info.layout = layout_;
+    if (captureStatistics_) info.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     VkPipeline pipeline{};
     checkVk(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline), "Create graphics pipeline");
     pipelines_[key] = pipeline;
     return pipeline;
+}
+
+std::string FeatherPass::pipelineStatisticsJson(VkFormat format, bool multilayer) {
+    if (!captureStatistics_) return "null";
+    const VkPipeline pipeline = pipelineFor(format, multilayer);
+    auto getProperties = reinterpret_cast<PFN_vkGetPipelineExecutablePropertiesKHR>(
+        vkGetDeviceProcAddr(device_, "vkGetPipelineExecutablePropertiesKHR"));
+    auto getStatistics = reinterpret_cast<PFN_vkGetPipelineExecutableStatisticsKHR>(
+        vkGetDeviceProcAddr(device_, "vkGetPipelineExecutableStatisticsKHR"));
+    if (!getProperties || !getStatistics) return "null";
+    VkPipelineInfoKHR pipelineInfo{VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR};
+    pipelineInfo.pipeline = pipeline;
+    std::uint32_t count = 0;
+    checkVk(getProperties(device_, &pipelineInfo, &count, nullptr), "Query pipeline executables");
+    std::vector<VkPipelineExecutablePropertiesKHR> executables(count, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR});
+    checkVk(getProperties(device_, &pipelineInfo, &count, executables.data()), "Query pipeline executables");
+    std::ostringstream out;
+    out << "{";
+    bool first = true;
+    for (std::uint32_t e = 0; e < count; ++e) {
+        if (!(executables[e].stages & VK_SHADER_STAGE_FRAGMENT_BIT)) continue;
+        VkPipelineExecutableInfoKHR exec{VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR};
+        exec.pipeline = pipeline;
+        exec.executableIndex = e;
+        std::uint32_t n = 0;
+        checkVk(getStatistics(device_, &exec, &n, nullptr), "Query pipeline statistics");
+        std::vector<VkPipelineExecutableStatisticKHR> stats(n, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR});
+        checkVk(getStatistics(device_, &exec, &n, stats.data()), "Query pipeline statistics");
+        for (const auto& s : stats) {
+            out << (first ? "" : ", ") << "\"" << executables[e].name << ": " << s.name << "\": ";
+            first = false;
+            switch (s.format) {
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR: out << (s.value.b32 ? "true" : "false"); break;
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR: out << s.value.i64; break;
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR: out << s.value.u64; break;
+            default: out << s.value.f64; break;
+            }
+        }
+    }
+    out << "}";
+    return out.str();
 }
 
 void FeatherPass::draw(VkCommandBuffer command, VkFormat format, VkExtent2D extent, const FeatherPush& push) {

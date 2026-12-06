@@ -68,7 +68,7 @@ For CPU-only verification on a machine without a desktop Vulkan session, configu
 .\build\release\feather-compare.exe results\gpu\gpu_n16.pfm results\reference\dense.pfm
 ```
 
-The benchmark renders offscreen (no swapchain, so VSync is not involved) and writes `gpu_timings.json` with GPU, driver, build type, resolution, warm-up and measured frame counts. Use `--no-validation` for timing and a separate validated run for correctness. The `gpu_cpu_parity` test checks that the shader matches the CPU path at equal sample counts (relative RMSE <= 1e-4). `results/` is git-ignored.
+The benchmark renders offscreen (no swapchain, so VSync is not involved) and writes `gpu_timings.json` with GPU, driver, build type, resolution, warm-up and measured frame counts, plus the driver's fragment-shader statistics (register count, local memory) when `VK_KHR_pipeline_executable_properties` is available. Use `--no-validation` for timing and a separate validated run for correctness. The `gpu_cpu_parity` test checks that the shader matches the CPU path at equal sample counts (relative RMSE <= 1e-4). `results/` is git-ignored.
 
 ## Generate synthetic inputs
 
