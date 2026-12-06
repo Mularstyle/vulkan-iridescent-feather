@@ -1,2 +1,5 @@
 # Offline perceptual evaluation; official package: https://github.com/NVlabs/flip
 flip-evaluator==1.7
+# Evaluation script (scripts/eval.py): image I/O, metrics and plots
+numpy==2.5.5
+matplotlib==3.11.2
