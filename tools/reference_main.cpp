@@ -1,6 +1,7 @@
 // feather-reference: renders the fixed evaluation scene on the CPU in double precision.
 //   --samples 0 (default) : dense numerical reference, 401 nodes 380..780 nm, trapezoid rule
 //   --samples N           : N-sample midpoint grid (same grid the GPU uses; for shader cross-checks)
+//   --model airy|multilayer : specular reflectance model (default airy = single thin film)
 // Output: linear sRGB PFM (before tone mapping) + a small JSON manifest next to it.
 #include "core/pfm.hpp"
 #include "core/scene.hpp"
@@ -25,7 +26,7 @@ int parseInt(std::string_view text, int lo, int hi, const char* name) {
     return value;
 }
 void usage() {
-    std::cout << "Usage: feather-reference --out <file.pfm> [--width 1920] [--height 1080] [--samples 0|N] [--threads T]\n";
+    std::cout << "Usage: feather-reference --out <file.pfm> [--width 1920] [--height 1080] [--samples 0|N] [--threads T] [--model airy|multilayer]\n";
 }
 }
 
@@ -33,6 +34,7 @@ int main(int argc, char** argv) {
     try {
         std::filesystem::path outPath;
         int width = 1920, height = 1080, samples = 0;
+        feather::FilmModel model = feather::FilmModel::Airy;
         int threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
         for (int i = 1; i < argc; ++i) {
             const std::string_view arg = argv[i];
@@ -45,13 +47,20 @@ int main(int argc, char** argv) {
             else if (arg == "--height") height = parseInt(value(), 1, 8192, "height");
             else if (arg == "--samples") samples = parseInt(value(), 0, 4096, "samples");
             else if (arg == "--threads") threads = parseInt(value(), 1, 256, "threads");
+            else if (arg == "--model") {
+                const std::string_view name = value();
+                if (name == "airy") model = feather::FilmModel::Airy;
+                else if (name == "multilayer") model = feather::FilmModel::Multilayer;
+                else throw std::invalid_argument("--model must be airy or multilayer");
+            }
             else if (arg == "--help") { usage(); return 0; }
             else throw std::invalid_argument("Unknown argument: " + std::string(arg));
         }
         if (outPath.empty()) { usage(); return 2; }
         if (outPath.has_parent_path()) std::filesystem::create_directories(outPath.parent_path());
 
-        const feather::Scene scene = feather::defaultScene();
+        feather::Scene scene = feather::defaultScene();
+        scene.material.model = model;
         const feather::SpectralGrid grid = samples == 0 ? feather::makeDenseGrid() : feather::makeMidpointGrid(samples);
         const feather::SpectralBasis basis = feather::makeSpectralBasis(grid);
         const auto start = std::chrono::steady_clock::now();
@@ -70,6 +79,12 @@ int main(int argc, char** argv) {
                  << "  \"cmf\": \"CIE 1931 2deg, Wyman-Sloan-Shirley 2013 multi-lobe fit\",\n"
                  << "  \"illuminant\": \"E (flat), white-balanced to linear sRGB (1,1,1)\",\n"
                  << "  \"width\": " << width << ", \"height\": " << height << ",\n"
+                 << "  \"model\": \"" << (model == feather::FilmModel::Multilayer ? "multilayer" : "airy") << "\",\n"
+                 << "  \"multilayer\": {\"layers\": [";
+        for (int j = 0; j < m.stack.layerCount; ++j)
+            manifest << (j ? ", " : "") << "{\"n\": [" << m.stack.layers[j].index.real() << ", " << m.stack.layers[j].index.imag()
+                     << "], \"thickness_nm\": " << m.stack.layers[j].thicknessNm << "}";
+        manifest << "], \"substrate\": [" << m.stack.substrateIndex.real() << ", " << m.stack.substrateIndex.imag() << "]},\n"
                  << "  \"film\": {\"n_film\": " << m.film.filmIndex << ", \"thickness_nm_base\": " << m.film.thicknessNm
                  << ", \"n_base\": [" << m.film.baseIndex.real() << ", " << m.film.baseIndex.imag() << "]},\n"
                  << "  \"ggx_alpha\": " << m.roughnessAlpha << ", \"diffuse_albedo\": " << m.diffuseAlbedo << ",\n"

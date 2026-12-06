@@ -10,6 +10,12 @@ Options parseOptions(std::span<const std::string_view> args) {
         else if (flag == "--validation") options.validation = true;
         else if (flag == "--no-validation") options.validation = false;
         else if (flag == "--exercise-window") options.exerciseWindow = true;
+        else if (flag == "--model") {
+            if (++i == args.size()) throw std::invalid_argument("Missing value for --model");
+            if (args[i] == "airy") options.multilayer = false;
+            else if (args[i] == "multilayer") options.multilayer = true;
+            else throw std::invalid_argument("--model must be airy or multilayer");
+        }
         else if (flag == "--frames" || flag == "--width" || flag == "--height" || flag == "--gpu-name" ||
                  flag == "--benchmark" || flag == "--warmup" || flag == "--samples") {
             if (++i == args.size() || args[i].empty()) throw std::invalid_argument("Missing value for " + std::string(flag));

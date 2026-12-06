@@ -82,6 +82,7 @@ FeatherSample sampleFeather(const Scene& scene, double x, double z) {
             const Vec3 across = normalize(Vec3{-dzr, 0.0, 1.0});              // in-plane, perpendicular to the rachis
             out.hit = true;
             out.normal = normalize(across * q + Vec3{0.0, 1.0, 0.0} * std::sqrt(1.0 - q * q));
+            out.thicknessScale = 0.0;
             out.thicknessNm = 0.0;
             out.diffuseAlbedo = F.rachisAlbedo;
             out.coverage = 1.0;
@@ -136,8 +137,8 @@ FeatherSample sampleFeather(const Scene& scene, double x, double z) {
 
     out.hit = true;
     out.normal = normalize(Vec3{-dhdx, 1.0, -dhdz});
-    out.thicknessNm = scene.material.film.thicknessNm * (1.0 + F.thicknessGradient * (t - 0.5))
-                    * (1.0 + F.thicknessVariation * (2.0 * rho - 1.0));
+    out.thicknessScale = (1.0 + F.thicknessGradient * (t - 0.5)) * (1.0 + F.thicknessVariation * (2.0 * rho - 1.0));
+    out.thicknessNm = scene.material.film.thicknessNm * out.thicknessScale;
     out.diffuseAlbedo = scene.material.diffuseAlbedo;
     // Coverage across the barb: 1 in the middle, 0 within the gap / outside the tapered half width e/2.
     out.coverage = smooth(0.5 * e, 0.5 * e - g, std::abs(f - 0.5));
@@ -152,6 +153,7 @@ Rgb shadePoint(const Scene& scene, const SpectralBasis& basis, const Ray& ray) {
     if (!s.hit || s.coverage <= 0.0) return {};
     Material material = scene.material;
     material.film.thicknessNm = s.thicknessNm;
+    material.thicknessScale = s.thicknessScale;
     material.diffuseAlbedo = s.diffuseAlbedo;
     const Vec3 v = -ray.direction;
     Rgb out;

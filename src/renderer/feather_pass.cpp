@@ -28,7 +28,7 @@ void put(float* dst, double x, double y = 0.0, double z = 0.0, double w = 0.0) {
     dst[0] = static_cast<float>(x); dst[1] = static_cast<float>(y);
     dst[2] = static_cast<float>(z); dst[3] = static_cast<float>(w);
 }
-constexpr std::size_t kHeaderVec4 = 9; // must match the fixed members of SceneData in feather.frag
+constexpr std::size_t kHeaderVec4 = 10 + kMaxLayers; // must match the fixed members of SceneData in feather.frag
 }
 
 void checkVk(VkResult result, const char* operation) {
@@ -84,6 +84,7 @@ void destroyBuffer(VkDevice device, GpuBuffer& buffer) noexcept {
 void FeatherPass::create(VkPhysicalDevice physical, VkDevice device, const Scene& scene) {
     device_ = device;
     scene_ = scene;
+    multilayer_ = scene.material.model == FilmModel::Multilayer;
     // Spectral bases: the four GPU configurations plus the dense grid (GPU float version of the reference).
     std::vector<SpectralBasis> bases;
     for (int n : {8, 16, 32, 50}) {
@@ -109,8 +110,13 @@ void FeatherPass::create(VkPhysicalDevice physical, VkDevice device, const Scene
     const Material& m = scene.material;
     put(h + 24, m.film.ambientIndex, m.film.filmIndex, m.film.thicknessNm, m.roughnessAlpha);
     put(h + 28, m.film.baseIndex.real(), m.film.baseIndex.imag(), m.diffuseAlbedo);
-    const std::uint32_t seedBits[4] = {F.seed, 0u, 0u, 0u}; // uvec4 member: copied bit-exact, never converted
-    std::memcpy(h + 32, seedBits, sizeof(seedBits));
+    const Multilayer& stack = m.stack;
+    // uvec4 member: copied bit-exact, never converted. x = hash seed, y = multilayer layer count.
+    const std::uint32_t ids[4] = {F.seed, static_cast<std::uint32_t>(stack.layerCount), 0u, 0u};
+    std::memcpy(h + 32, ids, sizeof(ids));
+    put(h + 36, stack.substrateIndex.real(), stack.substrateIndex.imag(), stack.ambientIndex);
+    for (int j = 0; j < stack.layerCount; ++j)
+        put(h + 40 + 4 * j, stack.layers[j].index.real(), stack.layers[j].index.imag(), stack.layers[j].thicknessNm);
     float* s = h + kHeaderVec4 * 4;
     for (const auto& basis : bases)
         for (std::size_t k = 0; k < basis.lambdaNm.size(); ++k, s += 4)
@@ -159,11 +165,16 @@ void FeatherPass::create(VkPhysicalDevice physical, VkDevice device, const Scene
     frag_ = makeModule(device, kFragSpv, sizeof(kFragSpv));
 }
 
-VkPipeline FeatherPass::pipelineFor(VkFormat format) {
-    if (auto it = pipelines_.find(format); it != pipelines_.end()) return it->second;
+VkPipeline FeatherPass::pipelineFor(VkFormat format, bool multilayer) {
+    const auto key = std::make_pair(format, multilayer);
+    if (auto it = pipelines_.find(key); it != pipelines_.end()) return it->second;
+    // constant_id 0 in feather.frag: MODEL (0 = single Airy film, 1 = multilayer).
+    const std::uint32_t model = multilayer ? 1u : 0u;
+    const VkSpecializationMapEntry entry{0, 0, sizeof(model)};
+    const VkSpecializationInfo specialization{1, &entry, sizeof(model), &model};
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert_, "main", nullptr};
-    stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag_, "main", nullptr};
+    stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag_, "main", &specialization};
     VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -203,14 +214,14 @@ VkPipeline FeatherPass::pipelineFor(VkFormat format) {
     info.layout = layout_;
     VkPipeline pipeline{};
     checkVk(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline), "Create graphics pipeline");
-    pipelines_[format] = pipeline;
+    pipelines_[key] = pipeline;
     return pipeline;
 }
 
 void FeatherPass::draw(VkCommandBuffer command, VkFormat format, VkExtent2D extent, const FeatherPush& push) {
     VkViewport vp{0.0f, 0.0f, static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 1.0f};
     VkRect2D scissor{{0, 0}, extent};
-    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineFor(format));
+    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineFor(format, multilayer_));
     vkCmdSetViewport(command, 0, 1, &vp);
     vkCmdSetScissor(command, 0, 1, &scissor);
     vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set_, 0, nullptr);
@@ -239,7 +250,7 @@ FeatherPush FeatherPass::makePush(VkExtent2D extent, const SpectralConfig& confi
         const auto& light = scene_.lights[i];
         put(push.lights[i], light.position.x, light.position.y, light.position.z, light.intensity);
     }
-    push.toneMap = toneMap ? 1u : 0u;
+    push.flags = toneMap ? kPushToneMap : 0u;
     push.exposure = exposure;
     return push;
 }
@@ -250,7 +261,7 @@ const SpectralConfig& FeatherPass::config(std::uint32_t samples) const {
 }
 
 void FeatherPass::destroy(VkDevice device) noexcept {
-    for (auto& [format, pipeline] : pipelines_) vkDestroyPipeline(device, pipeline, nullptr);
+    for (auto& [key, pipeline] : pipelines_) vkDestroyPipeline(device, pipeline, nullptr);
     pipelines_.clear();
     if (frag_) vkDestroyShaderModule(device, frag_, nullptr);
     if (vert_) vkDestroyShaderModule(device, vert_, nullptr);

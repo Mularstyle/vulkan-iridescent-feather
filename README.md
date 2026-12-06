@@ -4,7 +4,7 @@ Computer Graphics term project exploring the minimum spectral sample count that 
 
 ## Current state
 
-- Spectral thin-film BRDF: single keratin film (Airy reflectance) on a melanin-like absorbing base, GGX specular lobe, small flat diffuse term.
+- Spectral thin-film BRDF: single keratin film (Airy reflectance) on a melanin-like absorbing base, GGX specular lobe, small flat diffuse term. Alternative model: keratin/melanin multilayer (7 layers, recursive Airy = transfer-matrix reflection), selected with `--model multilayer`.
 - Procedural feather in the plane y = 0: tapered outline, curved rachis, curved jittered barbs, barbules, per-barb film thickness (seeded hash), analytic shading normal, 2x2 supersampling; two point lights, pinhole camera; no mesh or texture files.
 - Dense CPU reference (`feather-reference`): 401 wavelengths 380-780 nm at 1 nm, double precision, linear sRGB PFM before tone mapping.
 - Vulkan 1.3 fullscreen fragment shader with the same model in float32 for 8/16/32/50 (and 401) spectral samples; interactive window and offscreen benchmark with GPU timestamp queries and PFM readback.
@@ -50,7 +50,7 @@ ctest --preset debug
 .\build\debug\feather-viewer.exe --frames 90 --exercise-window --validation
 ```
 
-Viewer flags: `--frames 1..1000000`, `--width 64..8192`, `--height 64..8192`, `--gpu-name NAME` (exact device name), `--samples 8|16|32|50|401`, `--validation`, `--no-validation`, `--exercise-window`, `--benchmark DIR`, `--warmup N`, `--help`. Without `--frames`, the viewer runs interactively: keys 1-5 select 8/16/32/50/401 spectral samples, left-drag orbits the camera around the feather, the mouse wheel zooms, R resets the camera, Space orbits the rim light, the title shows the GPU time of the spectral pass. The window diagnostic needs at least 60 frames when a frame limit is specified. Discrete GPUs are preferred, with a suitable integrated fallback.
+Viewer flags: `--frames 1..1000000`, `--width 64..8192`, `--height 64..8192`, `--gpu-name NAME` (exact device name), `--samples 8|16|32|50|401`, `--model airy|multilayer`, `--validation`, `--no-validation`, `--exercise-window`, `--benchmark DIR`, `--warmup N`, `--help`. Without `--frames`, the viewer runs interactively: keys 1-5 select 8/16/32/50/401 spectral samples, M switches between the single-film and multilayer models, left-drag orbits the camera around the feather, the mouse wheel zooms, R resets the camera, Space orbits the rim light, the title shows the GPU time of the spectral pass. The window diagnostic needs at least 60 frames when a frame limit is specified. Discrete GPUs are preferred, with a suitable integrated fallback.
 
 For CPU-only verification on a machine without a desktop Vulkan session, configure `cmake --preset debug -DFEATHER_GPU_TESTS=OFF` and run the normal build/test commands. Re-enable with `-DFEATHER_GPU_TESTS=ON` before GPU validation.
 
@@ -58,19 +58,14 @@ For CPU-only verification on a machine without a desktop Vulkan session, configu
 
 ```powershell
 # Dense CPU reference (401 samples) and optional CPU N-sample images, linear PFM + JSON manifest
-.uild
-eleaseeather-reference.exe --out results
-eference\dense.pfm
-.uild
-eleaseeather-reference.exe --samples 16 --out results\cpu
-16.pfm
+.\build\release\feather-reference.exe --out results\reference\dense.pfm
+.\build\release\feather-reference.exe --samples 16 --out results\cpu\n16.pfm
+# Same with the multilayer reflectance model instead of the single Airy film
+.\build\release\feather-reference.exe --model multilayer --out results\multilayer\reference\dense.pfm
 # Offscreen GPU benchmark, 1920x1080 by default: timestamps per configuration + PFM readback
-.uild
-eleaseeather-viewer.exe --benchmark results\gpu --no-validation --warmup 20 --frames 200
+.\build\release\feather-viewer.exe --benchmark results\gpu --no-validation --warmup 20 --frames 200
 # Global relative RMSE (linear RGB) between two PFMs
-.uild
-eleaseeather-compare.exe results\gpu\gpu_n16.pfm results
-eference\dense.pfm
+.\build\release\feather-compare.exe results\gpu\gpu_n16.pfm results\reference\dense.pfm
 ```
 
 The benchmark renders offscreen (no swapchain, so VSync is not involved) and writes `gpu_timings.json` with GPU, driver, build type, resolution, warm-up and measured frame counts. Use `--no-validation` for timing and a separate validated run for correctness. The `gpu_cpu_parity` test checks that the shader matches the CPU path at equal sample counts (relative RMSE <= 1e-4). `results/` is git-ignored.
@@ -92,6 +87,8 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-tools.txt
 # Release build -> dense reference -> validated GPU run -> timing run -> metrics, FLIP, heatmaps, plots
 & .\scripts\Evaluate.ps1
+# Same pipeline for the multilayer model, into its own folder
+& .\scripts\Evaluate.ps1 -Model multilayer -Output results\multilayer
 ```
 
 `scripts/eval.py` writes `results/eval/results.md` (table), `metrics.csv`, `summary.json` (all settings and versions), tone-mapped images, error heatmaps, FLIP error maps, a close-up crop and three plots (RMSE vs samples, time vs samples, RMSE vs time).

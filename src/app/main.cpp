@@ -14,8 +14,11 @@ int main(int argc, char** argv) {
         }
         if (options.help) {
             std::cout << "feather-viewer [--frames N] [--width N] [--height N] [--gpu-name NAME]\n"
+                         "               [--samples 8|16|32|50|401] [--model airy|multilayer]\n"
+                         "               [--benchmark DIR] [--warmup N]\n"
                          "               [--validation|--no-validation] [--exercise-window]\n"
-                         "Escape closes the window. Validation is enabled by default.\n";
+                         "Keys: 1-5 samples, M model, drag rotate, wheel zoom, R reset camera, Space orbit light, Escape quit.\n"
+                         "Validation is enabled by default.\n";
             return 0;
         }
         return feather::runViewer(options);

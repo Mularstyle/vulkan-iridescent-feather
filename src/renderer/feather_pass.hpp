@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace feather {
@@ -29,7 +30,7 @@ struct FeatherPush {
     float eye[4]{}, right[4]{}, up[4]{}, forward[4]{}; // world space; w unused
     std::uint32_t width = 0, height = 0, sampleOffset = 0, sampleCount = 0;
     float lights[2][4]{};
-    std::uint32_t toneMap = 0;
+    std::uint32_t flags = 0;  // bit 0: tone map (display)
     float exposure = 1.0f;
 };
 static_assert(sizeof(FeatherPush) == 120, "push constant layout must match the shader");
@@ -54,9 +55,13 @@ public:
     const std::vector<SpectralConfig>& configs() const { return configs_; }
     const SpectralConfig& config(std::uint32_t samples) const;
     bool sceneBufferDeviceLocal() const { return buffer_.deviceLocal; }
+    bool multilayer() const { return multilayer_; }
+    void setMultilayer(bool on) { multilayer_ = on; }
 
 private:
-    VkPipeline pipelineFor(VkFormat format);
+    // One pipeline per (attachment format, reflectance model): the model is a specialization constant, so each
+    // variant is compiled without the other model's code (the Airy timing does not pay for multilayer registers).
+    VkPipeline pipelineFor(VkFormat format, bool multilayer);
     VkDevice device_{};
     Scene scene_{};
     GpuBuffer buffer_{};
@@ -65,7 +70,9 @@ private:
     VkDescriptorSet set_{};
     VkPipelineLayout layout_{};
     VkShaderModule vert_{}, frag_{};
-    std::map<VkFormat, VkPipeline> pipelines_;
+    std::map<std::pair<VkFormat, bool>, VkPipeline> pipelines_;
     std::vector<SpectralConfig> configs_;
+    bool multilayer_ = false;
 };
+constexpr std::uint32_t kPushToneMap = 1u;
 }

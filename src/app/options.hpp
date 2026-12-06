@@ -12,6 +12,7 @@ struct Options {
     bool sizeSet = false;       // true when --width or --height was given
     std::string benchmarkDir;   // non-empty: offscreen benchmark + PFM readback into this directory
     std::uint32_t samples = 16; // window mode: initial spectral sample count (8/16/32/50/401)
+    bool multilayer = false;    // --model multilayer: specular reflectance from the multilayer stack instead of Airy
     bool validation = true;
     bool exerciseWindow = false;
     bool help = false;

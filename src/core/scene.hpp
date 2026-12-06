@@ -121,7 +121,8 @@ double hashToUnit(std::uint32_t h); // (h >> 8) / 2^24, exactly representable in
 struct FeatherSample {
     bool hit = false;
     Vec3 normal{0.0, 1.0, 0.0};   // world-space shading normal (unit)
-    double thicknessNm = 0.0;     // film thickness d at this point (0 on the rachis)
+    double thicknessScale = 0.0;  // d / d0 at this point (0 on the rachis); multilayer scales every layer by it
+    double thicknessNm = 0.0;     // film thickness d = d0 * thicknessScale (Airy model)
     double diffuseAlbedo = 0.0;   // rho_d
     double coverage = 0.0;        // c in [0, 1]: fraction of the point covered by keratin (gaps between barbs)
 };

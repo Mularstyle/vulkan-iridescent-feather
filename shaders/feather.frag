@@ -4,7 +4,7 @@
 // Every equation mirrors the CPU code; see the comments there for derivations.
 //
 // Spaces/units: world space (+Y up), wavelengths and film thickness in nm, output = linear sRGB
-// (white-balanced, illuminant E) BEFORE tone mapping unless toneMap != 0 (display only).
+// (white-balanced, illuminant E) BEFORE tone mapping unless flags bit 0 is set (display only).
 // The spectral basis (lambda_k, rgbWeight_k) is computed on the CPU in double precision and uploaded,
 // so the shader never evaluates colour matching functions itself.
 
@@ -19,7 +19,9 @@ layout(std430, set = 0, binding = 0) readonly buffer SceneData {
     vec4 detail;   // x = barbule period Pb, y = barbule slope sb, z = thickness variation V, w = gradient gL
     vec4 film;     // x = n0, y = n1 (film), z = base thickness d0 [nm], w = GGX alpha
     vec4 base;     // x = Re(n2), y = Im(n2), z = vane diffuse albedo rho_d
-    uvec4 ids;     // x = hash seed
+    uvec4 ids;     // x = hash seed, y = multilayer layer count L
+    vec4 substrate; // multilayer: x = Re(n_sub), y = Im(n_sub), z = ambient index
+    vec4 layers[12]; // multilayer, top first: x = Re(n_j), y = Im(n_j), z = thickness d_j [nm]
     vec4 samples[]; // x = lambda [nm], yzw = linear sRGB weight of that sample
 } scene;
 
@@ -30,11 +32,13 @@ layout(push_constant, std430) uniform Push {
     vec4 forward;     // xyz camera forward(unit)
     uvec4 frame;      // x = width, y = height, z = first sample index, w = sample count
     vec4 lights[2];   // xyz = position, w = intensity
-    uint toneMap;     // 0 = write linear radiance (evaluation), 1 = exposure + clamp (display; swapchain applies sRGB OETF)
+    uint flags;       // bit 0: exposure + clamp (display; swapchain applies sRGB OETF), else linear radiance (evaluation)
     float exposure;
 } pc;
 
 const float PI = 3.14159265358979;
+// Reflectance model, fixed per pipeline (specialization constant): 0 = single Airy film, 1 = multilayer.
+layout(constant_id = 0) const uint MODEL = 0u;
 
 // ---- complex numbers as vec2 (re, im) ----
 vec2 cmul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
@@ -89,6 +93,41 @@ float filmReflectance(Film f, float lambdaNm) {
     return 0.5 * (dot(rs, rs) + dot(rp, rp));
 }
 
+// ---- multilayer (thinfilm.cpp prepareStack / StackAtAngle::reflectance) ----
+// Recursive Airy (Rouard) = transfer-matrix reflection: R_L = r_{L,L+1};
+// R_{j-1} = (r_{j-1,j} + R_j e^{i delta_j}) / (1 + r_{j-1,j} R_j e^{i delta_j}), delta_j = 4 pi n_j d_j cos(theta_j) / lambda.
+const int MAX_LAYERS = 12;
+struct Stack { int count; vec2 rs[MAX_LAYERS + 1]; vec2 rp[MAX_LAYERS + 1]; vec2 phaseNm[MAX_LAYERS]; };
+Stack prepareStack(float cosTheta0, float thicknessScale) {
+    Stack st;
+    st.count = int(scene.ids.y);
+    float c0 = clamp(cosTheta0, 0.0, 1.0);
+    float s = scene.substrate.z * sqrt(max(0.0, 1.0 - c0 * c0));
+    vec2 nPrev = vec2(scene.substrate.z, 0.0), cosPrev = vec2(c0, 0.0);
+    for (int j = 0; j <= st.count; ++j) {
+        bool sub = j == st.count;
+        vec2 n = sub ? scene.substrate.xy : scene.layers[j].xy;
+        vec2 c = cosInMedium(n, s);
+        st.rs[j] = fresnelS(nPrev, cosPrev, n, c);
+        st.rp[j] = fresnelP(nPrev, cosPrev, n, c);
+        if (!sub) st.phaseNm[j] = 4.0 * PI * cmul(n, c) * (scene.layers[j].z * thicknessScale);
+        nPrev = n;
+        cosPrev = c;
+    }
+    return st;
+}
+float stackReflectance(Stack st, float lambdaNm) {
+    vec2 Rs = st.rs[st.count], Rp = st.rp[st.count];
+    for (int j = st.count - 1; j >= 0; --j) {
+        vec2 delta = st.phaseNm[j] / lambdaNm;
+        vec2 e = exp(-delta.y) * vec2(cos(delta.x), sin(delta.x)); // e^{i delta}, damped when the layer absorbs
+        vec2 a = cmul(Rs, e), b = cmul(Rp, e);
+        Rs = cdiv(st.rs[j] + a, vec2(1.0, 0.0) + cmul(st.rs[j], a));
+        Rp = cdiv(st.rp[j] + b, vec2(1.0, 0.0) + cmul(st.rp[j], b));
+    }
+    return 0.5 * (dot(Rs, Rs) + dot(Rp, Rp));
+}
+
 // ---- microfacet terms (brdf.cpp) ----
 float ggxD(float cosH, float alpha) {
     if (cosH <= 0.0) return 0.0;
@@ -119,10 +158,10 @@ float latticeRandom(int i, uint side, uint salt) {
 }
 const uint WARP_SALT = 0x9E3779B9u;
 
-struct FeatherSample { bool hit; vec3 normal; float thicknessNm; float albedo; float coverage; };
+struct FeatherSample { bool hit; vec3 normal; float thicknessScale; float thicknessNm; float albedo; float coverage; };
 
 FeatherSample sampleFeather(float x, float z) {
-    FeatherSample o = FeatherSample(false, vec3(0.0, 1.0, 0.0), 0.0, 0.0, 0.0);
+    FeatherSample o = FeatherSample(false, vec3(0.0, 1.0, 0.0), 0.0, 0.0, 0.0, 0.0);
     float L = scene.outline.x;
     float t = (x + L) / (2.0 * L);
     float tc = clamp(t, 0.0, 1.0);
@@ -139,6 +178,7 @@ FeatherSample sampleFeather(float x, float z) {
             vec3 across = normalize(vec3(-dzr, 0.0, 1.0));
             o.hit = true;
             o.normal = normalize(across * q + vec3(0.0, 1.0, 0.0) * sqrt(1.0 - q * q));
+            o.thicknessScale = 0.0;
             o.thicknessNm = 0.0;
             o.albedo = scene.rachis.z;
             o.coverage = 1.0;
@@ -187,7 +227,8 @@ FeatherSample sampleFeather(float x, float z) {
     float dhdz = barb * dudz + barbule * sgn;
     o.hit = true;
     o.normal = normalize(vec3(-dhdx, 1.0, -dhdz));
-    o.thicknessNm = scene.film.z * (1.0 + scene.detail.w * (t - 0.5)) * (1.0 + scene.detail.z * (2.0 * rho - 1.0));
+    o.thicknessScale = (1.0 + scene.detail.w * (t - 0.5)) * (1.0 + scene.detail.z * (2.0 * rho - 1.0));
+    o.thicknessNm = scene.film.z * o.thicknessScale;
     o.albedo = scene.base.z;
     o.coverage = smooth01(0.5 * e, 0.5 * e - g, abs(f - 0.5));
     return o;
@@ -213,13 +254,22 @@ vec3 shadeRay(vec3 origin, vec3 dir) {
         vec3 h = normalize(l + v);
         float diffuse = s.albedo / PI;
         float specularScale = ggxD(dot(n, h), alpha) * smithG1(cosI, alpha) * smithG1(cosO, alpha) / (4.0 * cosI * cosO);
-        Film f = prepareFilm(dot(l, h), s.thicknessNm);
         float irradiance = s.coverage * pc.lights[li].w * cosI / dist2;
         uint first = pc.frame.z, count = pc.frame.w;
-        for (uint k = 0u; k < count; ++k) {
-            vec4 smp = scene.samples[first + k];
-            float radiance = (diffuse + specularScale * filmReflectance(f, smp.x)) * irradiance;
-            rgb += radiance * smp.yzw;
+        if (MODEL == 1u) {
+            Stack st = prepareStack(dot(l, h), s.thicknessScale);
+            for (uint k = 0u; k < count; ++k) {
+                vec4 smp = scene.samples[first + k];
+                float radiance = (diffuse + specularScale * stackReflectance(st, smp.x)) * irradiance;
+                rgb += radiance * smp.yzw;
+            }
+        } else {
+            Film f = prepareFilm(dot(l, h), s.thicknessNm);
+            for (uint k = 0u; k < count; ++k) {
+                vec4 smp = scene.samples[first + k];
+                float radiance = (diffuse + specularScale * filmReflectance(f, smp.x)) * irradiance;
+                rgb += radiance * smp.yzw;
+            }
         }
     }
     return rgb;
@@ -242,6 +292,6 @@ void main() {
             rgb += shadeRay(pc.eye.xyz, dir);
         }
     rgb /= float(G * G); // box filter
-    if (pc.toneMap != 0u) rgb = clamp(rgb * pc.exposure, 0.0, 1.0);
+    if ((pc.flags & 1u) != 0u) rgb = clamp(rgb * pc.exposure, 0.0, 1.0);
     outColor = vec4(rgb, 1.0);
 }

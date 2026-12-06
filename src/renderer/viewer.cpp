@@ -102,6 +102,7 @@ public:
             if (key >= GLFW_KEY_1 && key <= GLFW_KEY_5) self->samples_ = kKeySamples[static_cast<std::size_t>(key - GLFW_KEY_1)];
             if (key == GLFW_KEY_SPACE) self->orbit_ = !self->orbit_;
             if (key == GLFW_KEY_R) self->resetCamera();
+            if (key == GLFW_KEY_M) self->featherPass_.setMultilayer(!self->featherPass_.multilayer());
         });
         // Orbit camera: left-drag rotates around the feather, wheel zooms. Display only; benchmark keeps the scene camera.
         glfwSetMouseButtonCallback(window_, [](GLFWwindow* window, int button, int action, int) {
@@ -149,7 +150,9 @@ public:
         timestampValidBits_ = physical_.get_queue_families()[graphicsFamily_].timestampValidBits;
         if (timestampValidBits_ == 0) throw std::runtime_error("Graphics queue does not support timestamps");
         timestampPeriodNs_ = physical_.properties.limits.timestampPeriod;
-        featherPass_.create(physical_.physical_device, device_.device, defaultScene());
+        Scene scene = defaultScene();
+        scene.material.model = options_.multilayer ? FilmModel::Multilayer : FilmModel::Airy;
+        featherPass_.create(physical_.physical_device, device_.device, scene);
         samples_ = options_.samples;
         VkQueryPoolCreateInfo queryInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         queryInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
@@ -402,8 +405,9 @@ private:
         if (now - lastTitle_ < 0.25) return;
         lastTitle_ = now;
         std::ostringstream title;
-        title << "Iridescent Feather | " << samples_ << " spectral samples | GPU " << std::fixed << std::setprecision(3) << gpuMs
-              << " ms | 1-5: 8/16/32/50/401 | drag: rotate, wheel: zoom, R: reset | Space: orbit light";
+        title << "Iridescent Feather | " << (featherPass_.multilayer() ? "multilayer" : "single film") << " | "
+              << samples_ << " spectral samples | GPU " << std::fixed << std::setprecision(3) << gpuMs
+              << " ms | 1-5: samples, M: model | drag: rotate, wheel: zoom, R: reset | Space: orbit light";
         glfwSetWindowTitle(window_, title.str().c_str());
     }
     void destroyOffscreen() noexcept {
@@ -555,6 +559,7 @@ private:
              << VK_API_VERSION_PATCH(props.apiVersion) << "\",\n"
              << "  \"build_type\": \"" << FEATHER_BUILD_TYPE << "\",\n"
              << "  \"validation\": " << (options_.validation ? "true" : "false") << ",\n"
+             << "  \"model\": \"" << (featherPass_.multilayer() ? "multilayer" : "airy") << "\",\n"
              << "  \"presentation\": \"none (offscreen R32G32B32A32_SFLOAT, no swapchain, VSync not involved)\",\n"
              << "  \"width\": " << extent.width << ", \"height\": " << extent.height << ",\n"
              << "  \"warmup_frames\": " << options_.warmup << ", \"measured_frames\": " << options_.frames << ",\n"

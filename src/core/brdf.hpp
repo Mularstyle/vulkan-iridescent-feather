@@ -9,15 +9,20 @@
 //   theta_i  : angle(n, l), theta_o : angle(n, v), theta_d : angle(l, h) = Fresnel angle on the microfacet
 //   D        : GGX / Trowbridge-Reitz normal distribution, roughness alpha
 //   G        : separable Smith masking-shadowing for GGX, G = G1(l) G1(v)
-//   R_Airy   : thin-film reflectance (thinfilm.hpp) - the ONLY wavelength-dependent term
+//   R_Airy   : thin-film reflectance (thinfilm.hpp) - the ONLY wavelength-dependent term; with
+//              FilmModel::Multilayer it is replaced by the multilayer reflectance R_stack(theta_d, lambda)
 //   rho_d    : small spectrally flat diffuse albedo standing in for light leaving the dark melanin base
 #include "core/thinfilm.hpp"
 #include "core/vec3.hpp"
 #include <optional>
 
 namespace feather {
+enum class FilmModel { Airy, Multilayer };
 struct Material {
-    ThinFilm film;
+    FilmModel model = FilmModel::Airy;  // which R(theta_d, lambda) the specular lobe uses
+    ThinFilm film;                      // single film (Airy model); film.thicknessNm = d0
+    Multilayer stack = featherMultilayer(); // multilayer model
+    double thicknessScale = 1.0;        // multilayer only: scales every layer (per-barb variation)
     double roughnessAlpha = 0.30;  // GGX alpha (= perceptual roughness squared)
     double diffuseAlbedo = 0.02;   // rho_d, dimensionless
 };
@@ -32,8 +37,11 @@ struct BrdfAtPoint {
     double diffuse = 0.0;        // rho_d / pi
     double specularScale = 0.0;  // D G / (4 cos_i cos_o)
     double cosThetaI = 0.0;      // dot(n, l), needed for irradiance
-    FilmAtAngle film;            // thin film evaluated at theta_d
-    double eval(double lambdaNm) const { return diffuse + specularScale * film.reflectance(lambdaNm); }
+    bool multilayer = false;
+    FilmAtAngle film;            // thin film evaluated at theta_d (Airy model)
+    StackAtAngle stack;          // multilayer evaluated at theta_d (Multilayer model)
+    double reflectance(double lambdaNm) const { return multilayer ? stack.reflectance(lambdaNm) : film.reflectance(lambdaNm); }
+    double eval(double lambdaNm) const { return diffuse + specularScale * reflectance(lambdaNm); }
 };
 // Returns nullopt when light or viewer is below the surface (BRDF contributes nothing).
 std::optional<BrdfAtPoint> prepareBrdf(const Material& material, Vec3 n, Vec3 l, Vec3 v);

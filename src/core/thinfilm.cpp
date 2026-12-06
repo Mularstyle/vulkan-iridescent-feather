@@ -48,6 +48,61 @@ double airyReflectance(const ThinFilm& film, double cosTheta0, double lambdaNm) 
     return prepareFilm(film, cosTheta0).reflectance(lambdaNm);
 }
 
+Multilayer featherMultilayer() {
+    const Complex keratin(1.56, 0.0), melanin(1.80, 0.20);
+    Multilayer m;
+    m.layers[m.layerCount++] = {keratin, 120.0};          // cortex
+    for (int k = 0; k < 3; ++k) {
+        m.layers[m.layerCount++] = {melanin, 83.0};       // 1.80 * 83 = 149 nm optical thickness
+        m.layers[m.layerCount++] = {keratin, 96.0};       // 1.56 * 96 = 150 nm
+    }
+    m.substrateIndex = melanin;
+    return m;
+}
+
+Multilayer singleFilmStack(const ThinFilm& film) {
+    Multilayer m;
+    m.ambientIndex = film.ambientIndex;
+    m.layers[m.layerCount++] = {Complex(film.filmIndex), film.thicknessNm};
+    m.substrateIndex = film.baseIndex;
+    return m;
+}
+
+StackAtAngle prepareStack(const Multilayer& stack, double cosTheta0, double thicknessScale) {
+    const double c0 = clampCos(cosTheta0);
+    const double s = stack.ambientIndex * std::sqrt(1.0 - c0 * c0); // Snell invariant n0 sin(theta0)
+    StackAtAngle out;
+    out.layerCount = stack.layerCount;
+    Complex nPrev(stack.ambientIndex), cosPrev(c0);
+    for (int j = 0; j <= stack.layerCount; ++j) {
+        const bool substrate = j == stack.layerCount;
+        const Complex n = substrate ? stack.substrateIndex : stack.layers[j].index;
+        const Complex c = cosInMedium(n, s);
+        out.rs[j] = fresnelS(nPrev, cosPrev, n, c);
+        out.rp[j] = fresnelP(nPrev, cosPrev, n, c);
+        if (!substrate) out.phaseNm[j] = 4.0 * std::numbers::pi * n * c * (stack.layers[j].thicknessNm * thicknessScale);
+        nPrev = n;
+        cosPrev = c;
+    }
+    return out;
+}
+
+double StackAtAngle::reflectance(double lambdaNm) const {
+    Complex Rs = rs[layerCount], Rp = rp[layerCount];
+    for (int j = layerCount - 1; j >= 0; --j) {
+        // e^{i delta} = e^{-Im delta} (cos Re delta + i sin Re delta)
+        const Complex delta = phaseNm[j] / lambdaNm;
+        const Complex e = std::polar(std::exp(-delta.imag()), delta.real());
+        Rs = (rs[j] + Rs * e) / (1.0 + rs[j] * Rs * e);
+        Rp = (rp[j] + Rp * e) / (1.0 + rp[j] * Rp * e);
+    }
+    return 0.5 * (std::norm(Rs) + std::norm(Rp));
+}
+
+double multilayerReflectance(const Multilayer& stack, double cosTheta0, double lambdaNm, double thicknessScale) {
+    return prepareStack(stack, cosTheta0, thicknessScale).reflectance(lambdaNm);
+}
+
 double bareBaseReflectance(const ThinFilm& film, double cosTheta0) {
     const double c0 = clampCos(cosTheta0);
     const double s = film.ambientIndex * std::sqrt(1.0 - c0 * c0);

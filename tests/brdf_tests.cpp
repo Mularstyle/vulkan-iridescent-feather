@@ -11,6 +11,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace {
 void require(bool value, const std::string& what) { if (!value) throw std::runtime_error(what); }
@@ -231,6 +232,60 @@ int main() {
         require(feather::hash32(1u) == feather::hash32(1u) && feather::hash32(1u) != feather::hash32(2u), "hash32 distinct");
         const double v = feather::hashToUnit(0xFFFFFFFFu);
         require(v < 1.0 && v == 16777215.0 / 16777216.0, "hashToUnit top");
+    });
+
+    test("multilayer: one layer equals the Airy formula", [] {
+        for (const auto& film : {feather::ThinFilm{}, realBaseFilm(250.0)}) {
+            const auto stack = feather::singleFilmStack(film);
+            for (double c : {1.0, 0.8, 0.5, 0.2, 0.0})
+                for (double l = 380.0; l <= 780.0; l += 10.0) {
+                    const double a = feather::airyReflectance(film, c, l);
+                    const double m = feather::multilayerReflectance(stack, c, l);
+                    require(std::abs(a - m) < 1e-12, "cos=" + str(c) + " lambda=" + str(l) + " airy=" + str(a) + " stack=" + str(m));
+                }
+        }
+    });
+
+    test("multilayer: zero thickness collapses to the bare substrate Fresnel reflectance", [] {
+        const auto stack = feather::featherMultilayer();
+        feather::ThinFilm bare;
+        bare.baseIndex = stack.substrateIndex;
+        for (double c : {1.0, 0.7, 0.3, 0.05})
+            for (double l : {400.0, 550.0, 700.0}) {
+                const double m = feather::multilayerReflectance(stack, c, l, 0.0);
+                const double b = feather::bareBaseReflectance(bare, c);
+                require(std::abs(m - b) < 1e-12, "cos=" + str(c) + " stack=" + str(m) + " bare=" + str(b));
+            }
+    });
+
+    test("multilayer: reflectance stays in [0, 1]", [] {
+        const auto stack = feather::featherMultilayer();
+        for (double scale : {0.0, 0.5, 0.92, 1.0, 1.1, 2.0})
+            for (int i = 0; i <= 50; ++i) {
+                const double c = i / 50.0;
+                for (double l = 380.0; l <= 780.0; l += 2.0) {
+                    const double r = feather::multilayerReflectance(stack, c, l, scale);
+                    require(r >= 0.0 && r <= 1.0, "R=" + str(r) + " cos=" + str(c) + " lambda=" + str(l));
+                }
+            }
+    });
+
+    test("multilayer: stronger, narrower peak than the single film, shifting blue with angle", [] {
+        const auto stack = feather::featherMultilayer();
+        const feather::ThinFilm film;
+        auto peak = [&](double c, bool multi) {
+            double best = -1.0, at = 0.0;
+            for (double l = 380.0; l <= 780.0; l += 0.5) {
+                const double r = multi ? feather::multilayerReflectance(stack, c, l) : feather::airyReflectance(film, c, l);
+                if (r > best) { best = r; at = l; }
+            }
+            return std::pair{at, best};
+        };
+        const auto [l0, r0] = peak(1.0, true);
+        const auto [l50, r50] = peak(std::cos(50.0 * std::numbers::pi / 180.0), true);
+        const auto [ls, rsingle] = peak(1.0, false);
+        require(l50 < l0 - 30.0, "peak " + str(l0) + " -> " + str(l50) + " nm");
+        require(r0 > 2.0 * rsingle, "multilayer peak " + str(r0) + " vs single film " + str(rsingle));
     });
 
     test("render is deterministic and thread-count invariant; PFM round-trips", [] {

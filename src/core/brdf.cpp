@@ -29,7 +29,9 @@ std::optional<BrdfAtPoint> prepareBrdf(const Material& m, Vec3 n, Vec3 l, Vec3 v
     out.diffuse = m.diffuseAlbedo / std::numbers::pi;
     out.specularScale = ggxD(cosH, m.roughnessAlpha) * smithG1(cosI, m.roughnessAlpha) *
                         smithG1(cosO, m.roughnessAlpha) / (4.0 * cosI * cosO);
-    out.film = prepareFilm(m.film, cosD);
+    out.multilayer = m.model == FilmModel::Multilayer;
+    if (out.multilayer) out.stack = prepareStack(m.stack, cosD, m.thicknessScale);
+    else out.film = prepareFilm(m.film, cosD);
     return out;
 }
 }
