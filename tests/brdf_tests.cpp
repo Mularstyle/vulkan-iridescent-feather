@@ -1,6 +1,7 @@
 // Sanity tests for the spectral thin-film BRDF and the dense CPU reference.
 #include "core/brdf.hpp"
 #include "core/pfm.hpp"
+#include "core/sample_basis.hpp"
 #include "core/scene.hpp"
 #include "core/spectral.hpp"
 #include "core/thinfilm.hpp"
@@ -123,6 +124,52 @@ int main() {
         require(mid > blueEnd && mid > redEnd, "counts mid=" + str(mid) + " 380-440=" + str(blueEnd) + " 720-780=" + str(redEnd));
         // Midpoint grid with the same N puts the same count (4.8) into each 60 nm window; importance must beat it in the middle.
         require(mid > 5, "mid count " + str(mid));
+    });
+
+    test("Gauss-Legendre grid: ascending nodes, weights sum to 400 nm, exact for degree 2N-1 polynomials", [] {
+        for (int n : {4, 6, 8, 16, 32, 50}) {
+            const auto g = feather::makeGaussLegendreGrid(n);
+            double total = 0.0;
+            for (int k = 0; k < n; ++k) {
+                require(g.lambdaNm[k] > 380.0 && g.lambdaNm[k] < 780.0 && (k == 0 || g.lambdaNm[k] > g.lambdaNm[k - 1]),
+                        "node order N=" + str(n));
+                total += g.weightNm[k];
+            }
+            require(std::abs(total - 400.0) < 1e-9, "weights sum " + str(total) + " N=" + str(n));
+            // integral_{-1}^{1} x^(2N-2) dx = 2 / (2N - 1), with x = (lambda - 580) / 200.
+            const int deg = 2 * n - 2;
+            double sum = 0.0;
+            for (int k = 0; k < n; ++k) sum += g.weightNm[k] / 200.0 * std::pow((g.lambdaNm[k] - 580.0) / 200.0, deg);
+            require(std::abs(sum - 2.0 / (deg + 1)) < 1e-10, "x^" + str(deg) + " N=" + str(n) + ": " + str(sum));
+            const auto rgb = feather::spectrumToRgb(feather::makeSpectralBasis(g), std::vector<double>(n, 0.37));
+            require(std::abs(rgb.r - 0.37) < 1e-12 && std::abs(rgb.g - 0.37) < 1e-12 && std::abs(rgb.b - 0.37) < 1e-12,
+                    "flat not gray N=" + str(n));
+        }
+    });
+
+    test("optimized weights: flat -> exact gray, lower training error than midpoint, held-out errors reported", [] {
+        for (auto model : {feather::FilmModel::Airy, feather::FilmModel::Multilayer}) {
+            feather::Material m;
+            m.model = model;
+            for (int n : {4, 6, 8, 16}) {
+                const auto opt = feather::makeOptimizedBasis(n, m);
+                const auto mid = feather::makeSpectralBasis(feather::makeMidpointGrid(n));
+                const auto rgb = feather::spectrumToRgb(opt, std::vector<double>(n, 0.37));
+                require(std::abs(rgb.r - 0.37) < 1e-9 && std::abs(rgb.g - 0.37) < 1e-9 && std::abs(rgb.b - 0.37) < 1e-9,
+                        "flat not gray N=" + str(n));
+                const double trainOpt = feather::basisRelRmse(opt, m, feather::trainingSet());
+                const double trainMid = feather::basisRelRmse(mid, m, feather::trainingSet());
+                const double inOpt = feather::basisRelRmse(opt, m, feather::heldOutInsideSet());
+                const double inMid = feather::basisRelRmse(mid, m, feather::heldOutInsideSet());
+                const double outOpt = feather::basisRelRmse(opt, m, feather::heldOutOutsideSet());
+                const double outMid = feather::basisRelRmse(mid, m, feather::heldOutOutsideSet());
+                std::cout << "  " << (model == feather::FilmModel::Airy ? "airy" : "multilayer") << " N=" << n
+                          << " relRMSE midpoint -> optimized: train " << trainMid << " -> " << trainOpt
+                          << ", held-out inside " << inMid << " -> " << inOpt
+                          << ", held-out outside " << outMid << " -> " << outOpt << '\n';
+                require(trainOpt < trainMid, "optimized not better on its own training set N=" + str(n));
+            }
+        }
     });
 
     test("thickness 0 gives no interference: Airy equals bare base Fresnel at every wavelength", [] {
@@ -353,6 +400,12 @@ int main() {
         rejected = false;
         try { feather::makeCmfImportanceGrid(0); } catch (const std::invalid_argument&) { rejected = true; }
         require(rejected, "importance N=0 accepted");
+        rejected = false;
+        try { feather::makeGaussLegendreGrid(0); } catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected, "Gauss-Legendre N=0 accepted");
+        rejected = false;
+        try { feather::gridFromName("random"); } catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected, "unknown grid name accepted");
     });
 
     return failures == 0 ? 0 : 1;

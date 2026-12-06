@@ -1,6 +1,7 @@
 #include "core/spectral.hpp"
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <stdexcept>
 
 namespace feather {
@@ -81,11 +82,61 @@ SpectralGrid makeCmfImportanceGrid(int samples) {
     return grid;
 }
 
-SpectralGrid makeSampleGrid(GridKind kind, int samples) {
-    return kind == GridKind::CmfImportance ? makeCmfImportanceGrid(samples) : makeMidpointGrid(samples);
+SpectralGrid makeGaussLegendreGrid(int samples) {
+    if (samples < 1 || samples > 4096) throw std::invalid_argument("Spectral sample count must be in [1, 4096]");
+    const double half = 0.5 * (kLambdaMaxNm - kLambdaMinNm), centre = 0.5 * (kLambdaMaxNm + kLambdaMinNm);
+    SpectralGrid grid;
+    grid.lambdaNm.resize(samples);
+    grid.weightNm.resize(samples);
+    for (int i = 0; i < samples; ++i) {
+        // Initial guess for the i-th root (descending in x), then Newton on P_N(x) via the three-term recurrence.
+        double x = std::cos(std::numbers::pi * (i + 0.75) / (samples + 0.5));
+        double derivative = 1.0;
+        for (int iteration = 0; iteration < 100; ++iteration) {
+            double p0 = 1.0, p1 = x; // P_0, P_1
+            for (int k = 2; k <= samples; ++k) {
+                const double p2 = ((2.0 * k - 1.0) * x * p1 - (k - 1.0) * p0) / k;
+                p0 = p1;
+                p1 = p2;
+            }
+            const double pn = samples == 1 ? x : p1, pm = samples == 1 ? 1.0 : p0; // P_N, P_{N-1}
+            derivative = samples * (x * pn - pm) / (x * x - 1.0);                  // P_N'(x)
+            const double dx = pn / derivative;
+            x -= dx;
+            if (std::abs(dx) < 1e-15) break;
+        }
+        const double w = 2.0 / ((1.0 - x * x) * derivative * derivative);
+        // Store ascending in wavelength: root i (descending x) goes to slot N - 1 - i.
+        grid.lambdaNm[samples - 1 - i] = centre + half * x;
+        grid.weightNm[samples - 1 - i] = half * w;
+    }
+    return grid;
 }
 
-const char* gridName(GridKind kind) { return kind == GridKind::CmfImportance ? "cmf" : "uniform"; }
+SpectralGrid makeSampleGrid(GridKind kind, int samples) {
+    switch (kind) {
+    case GridKind::CmfImportance: return makeCmfImportanceGrid(samples);
+    case GridKind::GaussLegendre: return makeGaussLegendreGrid(samples);
+    default: return makeMidpointGrid(samples); // Midpoint, and the nodes of Optimized
+    }
+}
+
+const char* gridName(GridKind kind) {
+    switch (kind) {
+    case GridKind::CmfImportance: return "cmf";
+    case GridKind::GaussLegendre: return "gauss";
+    case GridKind::Optimized: return "optimized";
+    default: return "uniform";
+    }
+}
+
+GridKind gridFromName(std::string_view n) {
+    if (n == "uniform") return GridKind::Midpoint;
+    if (n == "cmf") return GridKind::CmfImportance;
+    if (n == "gauss") return GridKind::GaussLegendre;
+    if (n == "optimized") return GridKind::Optimized;
+    throw std::invalid_argument("--grid must be uniform, cmf, gauss or optimized");
+}
 
 SpectralBasis makeSpectralBasis(const SpectralGrid& grid) {
     if (grid.lambdaNm.empty() || grid.lambdaNm.size() != grid.weightNm.size())

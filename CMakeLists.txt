@@ -9,7 +9,7 @@ find_package(Vulkan 1.3 REQUIRED)
 include(cmake/Dependencies.cmake)
 
 add_library(feather-numerics src/core/numeric.cpp src/core/spectral.cpp src/core/thinfilm.cpp
-  src/core/brdf.cpp src/core/scene.cpp src/core/pfm.cpp)
+  src/core/brdf.cpp src/core/scene.cpp src/core/pfm.cpp src/core/sample_basis.cpp)
 target_include_directories(feather-numerics PUBLIC src)
 add_executable(feather-data tools/data_main.cpp)
 target_link_libraries(feather-data PRIVATE feather-numerics)

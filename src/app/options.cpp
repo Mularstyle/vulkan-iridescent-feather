@@ -18,9 +18,9 @@ Options parseOptions(std::span<const std::string_view> args) {
         }
         else if (flag == "--grid") {
             if (++i == args.size()) throw std::invalid_argument("Missing value for --grid");
-            if (args[i] == "uniform") options.cmfGrid = false;
-            else if (args[i] == "cmf") options.cmfGrid = true;
-            else throw std::invalid_argument("--grid must be uniform or cmf");
+            if (args[i] != "uniform" && args[i] != "cmf" && args[i] != "gauss" && args[i] != "optimized")
+                throw std::invalid_argument("--grid must be uniform, cmf, gauss or optimized");
+            options.grid = std::string(args[i]);
         }
         else if (flag == "--frames" || flag == "--width" || flag == "--height" || flag == "--gpu-name" ||
                  flag == "--benchmark" || flag == "--warmup" || flag == "--samples") {
@@ -38,8 +38,8 @@ Options parseOptions(std::span<const std::string_view> args) {
             if (flag == "--frames") options.frames = number;
             else if (flag == "--warmup") options.warmup = number;
             else if (flag == "--samples") {
-                if (number != 8 && number != 16 && number != 32 && number != 50 && number != 401)
-                    throw std::invalid_argument("--samples must be 8, 16, 32, 50 or 401");
+                if (number != 4 && number != 6 && number != 8 && number != 16 && number != 32 && number != 50 && number != 401)
+                    throw std::invalid_argument("--samples must be 4, 6, 8, 16, 32, 50 or 401");
                 options.samples = number;
             }
             else if (flag == "--width") { options.width = static_cast<int>(number); options.sizeSet = true; }

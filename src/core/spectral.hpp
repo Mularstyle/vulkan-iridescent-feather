@@ -8,6 +8,7 @@
 //   RGB /= RGB_white                                        (white balance: the same quadrature applied to L = 1)
 // Folding everything into per-sample weights gives  RGB = sum_k L(lambda_k) * rgbWeight_k.
 // Consequence: a spectrally flat L = c maps to exactly (c, c, c) for ANY grid (sanity test).
+#include <string_view>
 #include <vector>
 
 namespace feather {
@@ -48,10 +49,22 @@ SpectralGrid makeMidpointGrid(int samples);
 // first-order Riemann sum (node not centred in nm) and measured far worse (relRMSE 4.0 % at N = 50).
 SpectralGrid makeCmfImportanceGrid(int samples);
 
+// Experiment: N-point Gauss-Legendre quadrature mapped to [380, 780] nm.
+//   x_i = roots of the Legendre polynomial P_N on [-1, 1] (Newton iteration), w_i = 2 / ((1 - x_i^2) P_N'(x_i)^2)
+//   lambda_i = 580 + 200 x_i [nm],  weight_i = 200 w_i [nm]   (weights sum to 400 nm)
+// Exact for polynomial integrands up to degree 2N - 1; no knowledge of the CMFs or of the film.
+SpectralGrid makeGaussLegendreGrid(int samples);
+
 // Which N-sample grid the GPU configurations / CPU cross-checks use.
-enum class GridKind { Midpoint, CmfImportance };
+//   Midpoint      : uniform midpoint (default)
+//   CmfImportance : makeCmfImportanceGrid
+//   GaussLegendre : makeGaussLegendreGrid
+//   Optimized     : uniform midpoint nodes, per-channel weights fitted to the material (core/sample_basis.hpp);
+//                   makeSampleGrid returns only its nodes, the weights come from makeSampleBasis.
+enum class GridKind { Midpoint, CmfImportance, GaussLegendre, Optimized };
 SpectralGrid makeSampleGrid(GridKind kind, int samples);
-const char* gridName(GridKind kind); // "uniform" or "cmf" (CLI / JSON spelling)
+const char* gridName(GridKind kind);       // "uniform", "cmf", "gauss", "optimized" (CLI / JSON spelling)
+GridKind gridFromName(std::string_view n); // inverse of gridName; throws std::invalid_argument
 
 // Per-sample RGB weights (CMF * quadrature weight, converted to linear sRGB, divided by the white).
 struct SpectralBasis {

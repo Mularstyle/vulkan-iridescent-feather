@@ -4,11 +4,11 @@ param(
     [ValidateRange(1, 100000)][int]$Frames = 200,
     [string]$Output = 'results',
     [ValidateSet('airy', 'multilayer')][string]$Model = 'airy',
-    [ValidateSet('uniform', 'cmf')][string]$Grid = 'uniform'
+    [ValidateSet('uniform', 'cmf', 'gauss', 'optimized')][string]$Grid = 'uniform'
 )
 # One-command evaluation: Release build -> dense CPU reference -> validated GPU run -> timing run -> scripts/eval.py.
 # -Model airy (single thin film, default) or multilayer; use a separate -Output per model, e.g. results\multilayer.
-# -Grid uniform (midpoint, default) or cmf (CMF-importance nodes for N = 8/16/32/50); the dense reference is the same.
+# -Grid uniform (midpoint, default), cmf, gauss or optimized (see src/core/spectral.hpp); the dense reference is the same.
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 & (Join-Path $PSScriptRoot 'Build.ps1') -Configuration Release

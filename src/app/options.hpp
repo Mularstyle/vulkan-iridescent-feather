@@ -13,7 +13,7 @@ struct Options {
     std::string benchmarkDir;   // non-empty: offscreen benchmark + PFM readback into this directory
     std::uint32_t samples = 16; // window mode: initial spectral sample count (8/16/32/50/401)
     bool multilayer = false;    // --model multilayer: specular reflectance from the multilayer stack instead of Airy
-    bool cmfGrid = false;       // --grid cmf: CMF-importance wavelength nodes for N = 8/16/32/50 instead of uniform midpoint
+    std::string grid = "uniform"; // --grid uniform|cmf|gauss|optimized: wavelength set for N = 4..50 (see core/spectral.hpp)
     bool validation = true;
     bool exerciseWindow = false;
     bool help = false;

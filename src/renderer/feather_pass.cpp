@@ -1,4 +1,5 @@
 #include "renderer/feather_pass.hpp"
+#include "core/sample_basis.hpp"
 #include "core/spectral.hpp"
 #include <array>
 #include <cmath>
@@ -88,8 +89,8 @@ void FeatherPass::create(VkPhysicalDevice physical, VkDevice device, const Scene
     multilayer_ = scene.material.model == FilmModel::Multilayer;
     // Spectral bases: the four GPU configurations plus the dense grid (GPU float version of the reference).
     std::vector<SpectralBasis> bases;
-    for (int n : {8, 16, 32, 50}) {
-        bases.push_back(makeSpectralBasis(makeSampleGrid(grid, n)));
+    for (int n : {4, 6, 8, 16, 32, 50}) {
+        bases.push_back(makeSampleBasis(grid, n, scene.material));
         configs_.push_back({"n" + std::to_string(n), 0, static_cast<std::uint32_t>(n)});
     }
     bases.push_back(makeSpectralBasis(makeDenseGrid()));

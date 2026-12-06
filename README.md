@@ -7,7 +7,7 @@ Computer Graphics term project exploring the minimum spectral sample count that 
 - Spectral thin-film BRDF: single keratin film (Airy reflectance) on a melanin-like absorbing base, GGX specular lobe, small flat diffuse term. Alternative model: keratin/melanin multilayer (7 layers, recursive Airy = transfer-matrix reflection), selected with `--model multilayer`.
 - Procedural feather in the plane y = 0: tapered outline, curved rachis, curved jittered barbs, barbules, per-barb film thickness (seeded hash), analytic shading normal, 2x2 supersampling; two point lights, pinhole camera; no mesh or texture files.
 - Dense CPU reference (`feather-reference`): 401 wavelengths 380-780 nm at 1 nm, double precision, linear sRGB PFM before tone mapping.
-- Vulkan 1.3 fullscreen fragment shader with the same model in float32 for 8/16/32/50 (and 401) spectral samples; interactive window and offscreen benchmark with GPU timestamp queries and PFM readback.
+- Vulkan 1.3 fullscreen fragment shader with the same model in float32 for 4/6/8/16/32/50 (and 401) spectral samples; interactive window and offscreen benchmark with GPU timestamp queries and PFM readback.
 - Khronos validation and synchronization validation enabled by default.
 
 Results are numerical convergence within this model only; nothing is validated against real feathers.
@@ -50,7 +50,7 @@ ctest --preset debug
 .\build\debug\feather-viewer.exe --frames 90 --exercise-window --validation
 ```
 
-Viewer flags: `--frames 1..1000000`, `--width 64..8192`, `--height 64..8192`, `--gpu-name NAME` (exact device name), `--samples 8|16|32|50|401`, `--model airy|multilayer`, `--grid uniform|cmf` (wavelength nodes for 8/16/32/50: uniform midpoint or CMF importance), `--validation`, `--no-validation`, `--exercise-window`, `--benchmark DIR`, `--warmup N`, `--help`. Without `--frames`, the viewer runs interactively: keys 1-5 select 8/16/32/50/401 spectral samples, M switches between the single-film and multilayer models, left-drag orbits the camera around the feather, the mouse wheel zooms, R resets the camera, Space orbits the rim light, the title shows the GPU time of the spectral pass. The window diagnostic needs at least 60 frames when a frame limit is specified. Discrete GPUs are preferred, with a suitable integrated fallback.
+Viewer flags: `--frames 1..1000000`, `--width 64..8192`, `--height 64..8192`, `--gpu-name NAME` (exact device name), `--samples 4|6|8|16|32|50|401`, `--model airy|multilayer`, `--grid uniform|cmf|gauss|optimized` (wavelength set for N = 4..50: uniform midpoint, CMF importance, Gauss-Legendre, or uniform nodes with per-channel weights fitted to the model; optimized disables the M key), `--validation`, `--no-validation`, `--exercise-window`, `--benchmark DIR`, `--warmup N`, `--help`. Without `--frames`, the viewer runs interactively: keys 1-5 select 8/16/32/50/401 spectral samples, M switches between the single-film and multilayer models, left-drag orbits the camera around the feather, the mouse wheel zooms, R resets the camera, Space orbits the rim light, the title shows the GPU time of the spectral pass. The window diagnostic needs at least 60 frames when a frame limit is specified. Discrete GPUs are preferred, with a suitable integrated fallback.
 
 For CPU-only verification on a machine without a desktop Vulkan session, configure `cmake --preset debug -DFEATHER_GPU_TESTS=OFF` and run the normal build/test commands. Re-enable with `-DFEATHER_GPU_TESTS=ON` before GPU validation.
 
@@ -89,9 +89,9 @@ python -m venv .venv
 & .\scripts\Evaluate.ps1
 # Same pipeline for the multilayer model, into its own folder
 & .\scripts\Evaluate.ps1 -Model multilayer -Output results\multilayer
-# CMF-importance wavelength grid instead of uniform midpoint, then compare both at equal N
-& .\scripts\Evaluate.ps1 -Grid cmf -Output results\cmf
-.\.venv\Scripts\python.exe scripts\compare_grids.py uniform=results\eval\metrics.csv cmf=results\cmf\eval\metrics.csv --out results\grids
+# Other wavelength grids (cmf, gauss, optimized), then compare runs at equal N
+& .\scripts\Evaluate.ps1 -Grid optimized -Output results\optimized
+.\.venv\Scripts\python.exe scripts\compare_grids.py uniform=results\eval\metrics.csv optimized=results\optimized\eval\metrics.csv --out results\grids
 ```
 
 `scripts/eval.py` writes `results/eval/results.md` (table), `metrics.csv`, `summary.json` (all settings and versions), tone-mapped images, error heatmaps, FLIP error maps, a close-up crop and three plots (RMSE vs samples, time vs samples, RMSE vs time).

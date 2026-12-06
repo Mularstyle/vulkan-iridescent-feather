@@ -102,7 +102,9 @@ public:
             if (key >= GLFW_KEY_1 && key <= GLFW_KEY_5) self->samples_ = kKeySamples[static_cast<std::size_t>(key - GLFW_KEY_1)];
             if (key == GLFW_KEY_SPACE) self->orbit_ = !self->orbit_;
             if (key == GLFW_KEY_R) self->resetCamera();
-            if (key == GLFW_KEY_M) self->featherPass_.setMultilayer(!self->featherPass_.multilayer());
+            // Optimized weights are fitted to the start-up model, so the M toggle is disabled for that grid.
+            if (key == GLFW_KEY_M && self->featherPass_.grid() != GridKind::Optimized)
+                self->featherPass_.setMultilayer(!self->featherPass_.multilayer());
         });
         // Orbit camera: left-drag rotates around the feather, wheel zooms. Display only; benchmark keeps the scene camera.
         glfwSetMouseButtonCallback(window_, [](GLFWwindow* window, int button, int action, int) {
@@ -153,7 +155,7 @@ public:
         Scene scene = defaultScene();
         scene.material.model = options_.multilayer ? FilmModel::Multilayer : FilmModel::Airy;
         featherPass_.create(physical_.physical_device, device_.device, scene,
-                            options_.cmfGrid ? GridKind::CmfImportance : GridKind::Midpoint);
+                            gridFromName(options_.grid));
         samples_ = options_.samples;
         VkQueryPoolCreateInfo queryInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         queryInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;

@@ -23,7 +23,7 @@ def load(path: Path) -> dict[int, dict[str, float]]:
     with open(path, newline="") as f:
         for row in csv.DictReader(f):
             n = int(row["samples"])
-            if n in (8, 16, 32, 50):
+            if n != 401:
                 rows[n] = {k: float(row[k]) for k in ("rel_rmse", "flip_mean", "gpu_ms_median")}
     return rows
 
@@ -56,7 +56,7 @@ def main() -> None:
     lines += ["", "Minimum tested N meeting relRMSE <= 5 %:", ""]
     for label, r in runs:
         ok = [n for n in sorted(r) if r[n]["rel_rmse"] <= RMSE_TARGET]
-        lines.append(f"- {label}: {ok[0] if ok else 'none of 8/16/32/50'}")
+        lines.append(f"- {label}: {ok[0] if ok else 'none tested'}")
     (args.out / "grids.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     fig, ax = plt.subplots(figsize=(6, 4))
@@ -69,7 +69,7 @@ def main() -> None:
     ax.set_xticks(samples, [str(n) for n in samples])
     ax.set_xlabel("spectral samples N")
     ax.set_ylabel("relative RMSE (%)")
-    ax.set_title("Uniform midpoint vs CMF-importance grid")
+    ax.set_title("Wavelength grids at equal N")
     ax.grid(True, which="both", alpha=0.3)
     ax.legend()
     fig.tight_layout()

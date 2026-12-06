@@ -45,7 +45,8 @@ struct SpectralConfig {
 
 class FeatherPass {
 public:
-    // grid: wavelength set for the 8/16/32/50 configurations (uniform midpoint or CMF importance); dense401 is fixed.
+    // grid: wavelength set for the 4..50 configurations (core/spectral.hpp GridKind); dense401 is fixed. The optimized
+    // kind fits its weights to scene.material (model and film/stack), so it is only valid for that model.
     void create(VkPhysicalDevice physical, VkDevice device, const Scene& scene, GridKind grid = GridKind::Midpoint);
     void destroy(VkDevice device) noexcept;
     // Records viewport/scissor, pipeline, descriptor set, push constants and a 3-vertex draw.

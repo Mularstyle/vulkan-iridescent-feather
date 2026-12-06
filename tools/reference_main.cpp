@@ -2,9 +2,10 @@
 //   --samples 0 (default) : dense numerical reference, 401 nodes 380..780 nm, trapezoid rule
 //   --samples N           : N-sample midpoint grid (same grid the GPU uses; for shader cross-checks)
 //   --model airy|multilayer : specular reflectance model (default airy = single thin film)
-//   --grid uniform|cmf      : N-sample grid kind (uniform midpoint, or CMF-importance; ignored for the dense grid)
+//   --grid uniform|cmf|gauss|optimized : N-sample wavelength set (ignored for the dense grid), see core/spectral.hpp
 // Output: linear sRGB PFM (before tone mapping) + a small JSON manifest next to it.
 #include "core/pfm.hpp"
+#include "core/sample_basis.hpp"
 #include "core/scene.hpp"
 #include "core/spectral.hpp"
 #include <charconv>
@@ -27,7 +28,7 @@ int parseInt(std::string_view text, int lo, int hi, const char* name) {
     return value;
 }
 void usage() {
-    std::cout << "Usage: feather-reference --out <file.pfm> [--width 1920] [--height 1080] [--samples 0|N] [--threads T] [--model airy|multilayer] [--grid uniform|cmf]\n";
+    std::cout << "Usage: feather-reference --out <file.pfm> [--width 1920] [--height 1080] [--samples 0|N] [--threads T] [--model airy|multilayer] [--grid uniform|cmf|gauss|optimized]\n";
 }
 }
 
@@ -55,12 +56,7 @@ int main(int argc, char** argv) {
                 else if (name == "multilayer") model = feather::FilmModel::Multilayer;
                 else throw std::invalid_argument("--model must be airy or multilayer");
             }
-            else if (arg == "--grid") {
-                const std::string_view name = value();
-                if (name == "uniform") gridKind = feather::GridKind::Midpoint;
-                else if (name == "cmf") gridKind = feather::GridKind::CmfImportance;
-                else throw std::invalid_argument("--grid must be uniform or cmf");
-            }
+            else if (arg == "--grid") gridKind = feather::gridFromName(value());
             else if (arg == "--help") { usage(); return 0; }
             else throw std::invalid_argument("Unknown argument: " + std::string(arg));
         }
@@ -69,8 +65,8 @@ int main(int argc, char** argv) {
 
         feather::Scene scene = feather::defaultScene();
         scene.material.model = model;
-        const feather::SpectralGrid grid = samples == 0 ? feather::makeDenseGrid() : feather::makeSampleGrid(gridKind, samples);
-        const feather::SpectralBasis basis = feather::makeSpectralBasis(grid);
+        const feather::SpectralBasis basis = samples == 0 ? feather::makeSpectralBasis(feather::makeDenseGrid())
+                                                          : feather::makeSampleBasis(gridKind, samples, scene.material);
         const auto start = std::chrono::steady_clock::now();
         const feather::Image image = feather::renderImage(scene, basis, width, height, static_cast<unsigned>(threads));
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -81,8 +77,8 @@ int main(int argc, char** argv) {
         std::ofstream manifest(std::filesystem::path(outPath).replace_extension(".json"));
         manifest << "{\n"
                  << "  \"generator\": \"feather-reference\",\n"
-                 << "  \"mode\": \"" << (samples == 0 ? "dense-trapezoid" : (gridKind == feather::GridKind::CmfImportance ? "cmf-importance" : "midpoint")) << "\",\n"
-                 << "  \"spectral_samples\": " << grid.lambdaNm.size() << ",\n"
+                 << "  \"mode\": \"" << (samples == 0 ? "dense-trapezoid" : feather::gridName(gridKind)) << "\",\n"
+                 << "  \"spectral_samples\": " << basis.lambdaNm.size() << ",\n"
                  << "  \"lambda_range_nm\": [380, 780],\n"
                  << "  \"cmf\": \"CIE 1931 2deg, Wyman-Sloan-Shirley 2013 multi-lobe fit\",\n"
                  << "  \"illuminant\": \"E (flat), white-balanced to linear sRGB (1,1,1)\",\n"
@@ -113,7 +109,7 @@ int main(int argc, char** argv) {
                  << "  \"threads\": " << threads << ",\n"
                  << "  \"cpu_seconds\": " << seconds << "\n"
                  << "}\n";
-        std::cout << "Wrote " << outPath.string() << " (" << width << "x" << height << ", " << grid.lambdaNm.size()
+        std::cout << "Wrote " << outPath.string() << " (" << width << "x" << height << ", " << basis.lambdaNm.size()
                   << " spectral samples, " << threads << " threads, " << seconds << " s)\n";
         return 0;
     } catch (const std::exception& e) {

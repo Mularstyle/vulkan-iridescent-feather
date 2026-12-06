@@ -1,8 +1,8 @@
 # GPU shader parity: the Vulkan float32 render must match the CPU double render at the SAME spectral grid,
-# for both reflectance models (single Airy film and multilayer) and for the CMF-importance grid (single film).
+# for both reflectance models and every wavelength grid (uniform, cmf, gauss, optimized; N = 4..50).
 # Inputs: VIEWER, REFERENCE, COMPARE (executables), OUT (scratch directory).
 file(REMOVE_RECURSE "${OUT}")
-foreach(run airy:uniform multilayer:uniform airy:cmf)
+foreach(run airy:uniform multilayer:uniform airy:cmf airy:gauss airy:optimized multilayer:optimized)
   string(REPLACE ":" ";" parts "${run}")
   list(GET parts 0 model)
   list(GET parts 1 grid)
@@ -16,7 +16,7 @@ foreach(run airy:uniform multilayer:uniform airy:cmf)
   if(NOT out MATCHES "Validation errors: 0")
     message(FATAL_ERROR "Validation errors reported (${model}, ${grid})")
   endif()
-  foreach(n 8 16 32 50)
+  foreach(n 4 6 8 16 32 50)
     execute_process(COMMAND "${REFERENCE}" --model ${model} --grid ${grid} --samples ${n} --width 160 --height 90 --threads 2
                             --out "${dir}/cpu_n${n}.pfm"
                     RESULT_VARIABLE rc OUTPUT_QUIET)
