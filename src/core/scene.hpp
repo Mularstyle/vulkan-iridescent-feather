@@ -50,6 +50,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <vector>
 
 namespace feather {
@@ -100,6 +101,21 @@ struct Scene {
     Material material;            // film.thicknessNm is d0, diffuseAlbedo is the vane's rho_d
 };
 Scene defaultScene();
+
+// Species presets: barbule structure values from Yu et al. 2024 (FeatherLab), supplemental Sec. 1.1-1.3, which cite
+// Nakamura 2008 (rock dove), Freyer 2021 (starling) and Xiao 2014 (bronzewing). Only the reflectance structure
+// changes; the procedural feather shape, lights and camera stay the same. Refractive indices are the paper's
+// dispersive formulas [Stavenga 2015] evaluated once at 550 nm and held constant over wavelength (our simplification):
+//   keratin n_k = 1.532 + 5890 / 550^2 = 1.552,  melanin n_m = 1.648 + 23700 / 550^2 + j 0.56 e^{-550/270} = 1.726 + 0.073j
+//   Default    : the project's own scene (keratin 1.56 film or quarter-wave stack, melanin 1.80 + 0.20j)
+//   RockDove   : Airy, air / keratin cortex 595 nm / air (green neck barbules; interior air + granules -> base = air)
+//   Starling   : Airy, air / keratin 320 nm / melanin (green chest barbules; melanosome layer as the base)
+//   Bronzewing : multilayer, no cover (thickness not given), 6 melanin layers 99 nm separated by 5 keratin
+//                gaps 100 nm, keratin substrate (red barbules; "spacing" read as the keratin gap, see DECISIONS.md)
+enum class Species { Default, RockDove, Starling, Bronzewing };
+Scene sceneForSpecies(Species species); // defaultScene() with the species' material
+const char* speciesName(Species species);       // "default", "rockdove", "starling", "bronzewing"
+Species speciesFromName(std::string_view name); // throws std::invalid_argument
 
 // Pinhole camera frame in world space (unit vectors) and tan(verticalFov / 2). Shared by CPU rays and GPU push constants.
 struct CameraBasis { Vec3 eye, right, up, forward; double tanHalf = 0.0; };

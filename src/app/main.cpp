@@ -15,7 +15,7 @@ int main(int argc, char** argv) {
         if (options.help) {
             std::cout << "feather-viewer [--frames N] [--width N] [--height N] [--gpu-name NAME]\n"
                          "               [--samples 4|6|8|16|32|50|401] [--model airy|multilayer]\n"
-                         "               [--grid uniform|cmf|gauss|optimized]\n"
+                         "               [--grid uniform|cmf|gauss|optimized] [--species default|rockdove|starling|bronzewing]\n"
                          "               [--benchmark DIR] [--warmup N]\n"
                          "               [--validation|--no-validation] [--exercise-window]\n"
                          "Keys: 1-5 samples, M model, drag rotate, wheel zoom, R reset camera, Space orbit light, Escape quit.\n"

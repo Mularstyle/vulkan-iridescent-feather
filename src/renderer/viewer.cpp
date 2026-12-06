@@ -103,7 +103,8 @@ public:
             if (key == GLFW_KEY_SPACE) self->orbit_ = !self->orbit_;
             if (key == GLFW_KEY_R) self->resetCamera();
             // Optimized weights are fitted to the start-up model, so the M toggle is disabled for that grid.
-            if (key == GLFW_KEY_M && self->featherPass_.grid() != GridKind::Optimized)
+            // Species presets define one model, so M is disabled for them as well.
+            if (key == GLFW_KEY_M && self->featherPass_.grid() != GridKind::Optimized && self->options_.species == "default")
                 self->featherPass_.setMultilayer(!self->featherPass_.multilayer());
         });
         // Orbit camera: left-drag rotates around the feather, wheel zooms. Display only; benchmark keeps the scene camera.
@@ -158,8 +159,10 @@ public:
         timestampValidBits_ = physical_.get_queue_families()[graphicsFamily_].timestampValidBits;
         if (timestampValidBits_ == 0) throw std::runtime_error("Graphics queue does not support timestamps");
         timestampPeriodNs_ = physical_.properties.limits.timestampPeriod;
-        Scene scene = defaultScene();
-        scene.material.model = options_.multilayer ? FilmModel::Multilayer : FilmModel::Airy;
+        // A species preset fixes the material and its model; otherwise --model picks the project's default material.
+        const Species species = speciesFromName(options_.species);
+        Scene scene = sceneForSpecies(species);
+        if (species == Species::Default) scene.material.model = options_.multilayer ? FilmModel::Multilayer : FilmModel::Airy;
         featherPass_.setCaptureStatistics(pipelineStatistics_);
         featherPass_.create(physical_.physical_device, device_.device, scene,
                             gridFromName(options_.grid));
@@ -573,6 +576,7 @@ private:
              << "  \"validation\": " << (options_.validation ? "true" : "false") << ",\n"
              << "  \"model\": \"" << (featherPass_.multilayer() ? "multilayer" : "airy") << "\",\n"
              << "  \"grid\": \"" << gridName(featherPass_.grid()) << "\",\n"
+             << "  \"species\": \"" << options_.species << "\",\n"
              << "  \"presentation\": \"none (offscreen R32G32B32A32_SFLOAT, no swapchain, VSync not involved)\",\n"
              << "  \"width\": " << extent.width << ", \"height\": " << extent.height << ",\n"
              << "  \"warmup_frames\": " << options_.warmup << ", \"measured_frames\": " << options_.frames << ",\n"

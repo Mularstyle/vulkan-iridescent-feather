@@ -1,4 +1,5 @@
 #include "app/options.hpp"
+#include "core/scene.hpp"
 #include <charconv>
 #include <stdexcept>
 namespace feather {
@@ -15,6 +16,11 @@ Options parseOptions(std::span<const std::string_view> args) {
             if (args[i] == "airy") options.multilayer = false;
             else if (args[i] == "multilayer") options.multilayer = true;
             else throw std::invalid_argument("--model must be airy or multilayer");
+        }
+        else if (flag == "--species") {
+            if (++i == args.size()) throw std::invalid_argument("Missing value for --species");
+            speciesFromName(args[i]); // validates
+            options.species = std::string(args[i]);
         }
         else if (flag == "--grid") {
             if (++i == args.size()) throw std::invalid_argument("Missing value for --grid");

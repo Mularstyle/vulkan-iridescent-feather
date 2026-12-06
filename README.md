@@ -14,11 +14,23 @@ Results are numerical convergence within this model only; nothing is validated a
 
 ## Requirements
 
-- Windows x64 with a Vulkan 1.3-capable GPU/driver supporting dynamic rendering and synchronization2.
+- Windows x64 with a Vulkan 1.3-capable GPU/driver supporting dynamic rendering and synchronization2. The build scripts are Windows-only (PowerShell + MSVC); other platforms are untested.
 - Visual Studio Build Tools 2022 with Desktop C++ tools, Windows SDK, CMake and Ninja.
 - Vulkan SDK 1.3 or newer, including the Khronos validation layer.
 - Git and an internet connection for the first dependency download.
 - Optional: Python 3.12 for offline FLIP; RenderDoc for graphics debugging.
+
+## Tested on
+
+| Item | Value |
+| --- | --- |
+| GPU | NVIDIA GeForce RTX 3050 Laptop GPU |
+| Driver | 610.47 (reports Vulkan API 1.4.341; the project requires 1.3) |
+| OS | Windows 11 Home 64-bit |
+| Toolchain | MSVC (Visual Studio Build Tools 2022), CMake + Ninja, LunarG Vulkan SDK 1.4.363.0 |
+| Python tools | Python 3.12.3, `flip-evaluator==1.7` (see `requirements-tools.txt`) |
+
+All reported timings are offscreen 1920x1080, Release build, validation disabled, median of 200 frames after 20 warm-up frames. Each run writes GPU name, driver and settings into `gpu_timings.json`. Only one GPU was tested.
 
 ## Build and run
 
@@ -50,7 +62,7 @@ ctest --preset debug
 .\build\debug\feather-viewer.exe --frames 90 --exercise-window --validation
 ```
 
-Viewer flags: `--frames 1..1000000`, `--width 64..8192`, `--height 64..8192`, `--gpu-name NAME` (exact device name), `--samples 4|6|8|16|32|50|401`, `--model airy|multilayer`, `--grid uniform|cmf|gauss|optimized` (wavelength set for N = 4..50: uniform midpoint, CMF importance, Gauss-Legendre, or uniform nodes with per-channel weights fitted to the model; optimized disables the M key), `--validation`, `--no-validation`, `--exercise-window`, `--benchmark DIR`, `--warmup N`, `--help`. Without `--frames`, the viewer runs interactively: keys 1-5 select 8/16/32/50/401 spectral samples, M switches between the single-film and multilayer models, left-drag orbits the camera around the feather, the mouse wheel zooms, R resets the camera, Space orbits the rim light, the title shows the GPU time of the spectral pass. The window diagnostic needs at least 60 frames when a frame limit is specified. Discrete GPUs are preferred, with a suitable integrated fallback.
+Viewer flags: `--frames 1..1000000`, `--width 64..8192`, `--height 64..8192`, `--gpu-name NAME` (exact device name), `--samples 4|6|8|16|32|50|401`, `--model airy|multilayer`, `--grid uniform|cmf|gauss|optimized` (wavelength set for N = 4..50: uniform midpoint, CMF importance, Gauss-Legendre, or uniform nodes with per-channel weights fitted to the model; optimized disables the M key), `--species default|rockdove|starling|bronzewing` (barbule structure preset; it fixes the model, so `--model` and the M key apply only to `default`), `--validation`, `--no-validation`, `--exercise-window`, `--benchmark DIR`, `--warmup N`, `--help`. Without `--frames`, the viewer runs interactively: keys 1-5 select 8/16/32/50/401 spectral samples, M switches between the single-film and multilayer models, left-drag orbits the camera around the feather, the mouse wheel zooms, R resets the camera, Space orbits the rim light, the title shows the GPU time of the spectral pass. The window diagnostic needs at least 60 frames when a frame limit is specified. Discrete GPUs are preferred, with a suitable integrated fallback.
 
 For CPU-only verification on a machine without a desktop Vulkan session, configure `cmake --preset debug -DFEATHER_GPU_TESTS=OFF` and run the normal build/test commands. Re-enable with `-DFEATHER_GPU_TESTS=ON` before GPU validation.
 
@@ -80,7 +92,9 @@ Outputs are `manifest.json` (algorithm, seed, dimensions, format and three origi
 
 ## Evaluation direction
 
-Compare 8/16/32/50 GPU spectral samples against the project-owned dense reference. Relative RMSE is measured in linear RGB before tone mapping. Offline LDR-FLIP scores/error maps supplement it using identical tone mapping/exposure. LUT work is optional stretch scope.
+Compare GPU renders with N = 4/6/8/16/32/50 spectral samples against the project-owned dense CPU reference (401 samples, double precision). The primary metric is global relative RMSE in linear RGB before tone mapping; the target is <= 5 %. Offline LDR-FLIP scores and error maps supplement it, using identical tone mapping and exposure for both images.
+
+Ablations: sample count N; reflectance model (`--model airy|multilayer`); wavelength grid (`--grid uniform|cmf|gauss|optimized`); species preset (`-Species rockdove|starling|bronzewing`). Species structures (single keratin film for rock dove and starling, melanin multilayer for bronzewing) are read from the FeatherLab supplemental material (Yu et al. 2024) and its cited measurements; indices from Stavenga 2015 at 550 nm. They are literature-based inputs, not a validation against real feathers. GPU time per configuration comes from timestamp queries. The benchmark also records driver shader statistics (registers, local memory), which were used for the multilayer optimisation (about 3x faster).
 
 ```powershell
 python -m venv .venv
@@ -100,7 +114,16 @@ python -m venv .venv
 
 Research anchor: [Appearance Modeling of Iridescent Feathers with Diverse Nanostructures](https://blaire9989.github.io/assets/2_FeatherLab/project.html), ACM TOG / SIGGRAPH Asia 2024. [FeatherLab](https://github.com/blaire9989/FeatherLab) is cited as related work. This repository uses no FeatherLab source code, binaries, original figures or photographs.
 
-Dependencies are pinned by commit and archive SHA-256; see [THIRD_PARTY.md](THIRD_PARTY.md). Project-generated code/data/renders remain separate from external research material. No public distribution license has been selected yet.
+Dependencies are pinned by commit and archive SHA-256; see [THIRD_PARTY.md](THIRD_PARTY.md). Project-generated code/data/renders remain separate from external research material.
+
+## Ethics, license and AI use
+
+- **Assets and data:** the feather is fully procedural (analytic geometry and a seeded hash). No photographs, scans, meshes, textures or assets from games or films are used. No people or personal data are involved.
+- **Research material:** the FeatherLab paper is cited as the research anchor and related work. No FeatherLab code, data, figures or parameter files are copied. Material constants (keratin n = 1.56, melanin n = 1.80 + 0.20i, layer thicknesses) are simplified, round values chosen for this project; they are not fitted to measurements.
+- **Claims:** results show numerical convergence against a dense reference of the same model only. The renders are not validated against real feathers or measured reflectance.
+- **Third-party code:** GLFW (zlib/libpng), vk-bootstrap (MIT) and FLIP via `flip-evaluator` (BSD 3-Clause); versions and hashes are in [THIRD_PARTY.md](THIRD_PARTY.md). The CIE 1931 colour matching functions use the published Wyman-Sloan-Shirley (JCGT 2013) analytic fit, implemented from the paper.
+- **AI use:** AI coding assistants (ChatGPT/Codex in week 1, Claude Code in the final sprint) wrote large parts of the code and documentation under the author's direction. The author set the scope, reviewed the code and checked every result. Every numerical claim is backed by tests (`ctest`) or by the evaluation scripts in this repository. A detailed AI-use log is part of the technical report.
+- **License:** no public distribution license has been chosen yet; all rights reserved until one is added.
 
 ## Source layout
 

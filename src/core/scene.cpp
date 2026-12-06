@@ -209,4 +209,56 @@ Image renderImage(const Scene& scene, const SpectralBasis& basis, int width, int
     for (auto& th : pool) th.join();
     return image;
 }
+
+Scene sceneForSpecies(Species species) {
+    Scene scene = defaultScene();
+    const Complex keratin(1.552, 0.0), melanin(1.726, 0.073), air(1.0, 0.0); // Stavenga 2015 at 550 nm
+    Material& m = scene.material;
+    switch (species) {
+    case Species::RockDove:
+        m.model = FilmModel::Airy;
+        m.film.filmIndex = keratin.real();
+        m.film.thicknessNm = 595.0;
+        m.film.baseIndex = air;
+        break;
+    case Species::Starling:
+        m.model = FilmModel::Airy;
+        m.film.filmIndex = keratin.real();
+        m.film.thicknessNm = 320.0;
+        m.film.baseIndex = melanin;
+        break;
+    case Species::Bronzewing: {
+        m.model = FilmModel::Multilayer;
+        Multilayer st;
+        // No keratin cover: its thickness is not given in the source, and it matters. A 100 nm cover moved the
+        // normal-incidence peak from 655 to 603 nm and halved R; 0 nm reproduces the Bragg estimate (652 nm, red).
+        for (int k = 0; k < 6; ++k) {
+            st.layers[st.layerCount++] = {melanin, 99.0};                       // melanosome layer
+            if (k < 5) st.layers[st.layerCount++] = {keratin, 100.0};           // keratin gap between layers
+        }
+        st.substrateIndex = keratin; // barbule interior below the stack
+        m.stack = st;
+        break;
+    }
+    default: break;
+    }
+    return scene;
+}
+
+const char* speciesName(Species species) {
+    switch (species) {
+    case Species::RockDove: return "rockdove";
+    case Species::Starling: return "starling";
+    case Species::Bronzewing: return "bronzewing";
+    default: return "default";
+    }
+}
+
+Species speciesFromName(std::string_view name) {
+    if (name == "default") return Species::Default;
+    if (name == "rockdove") return Species::RockDove;
+    if (name == "starling") return Species::Starling;
+    if (name == "bronzewing") return Species::Bronzewing;
+    throw std::invalid_argument("--species must be default, rockdove, starling or bronzewing");
+}
 }

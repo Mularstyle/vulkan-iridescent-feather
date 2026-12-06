@@ -172,6 +172,36 @@ int main() {
         }
     });
 
+    test("species presets: normal-incidence peaks match thin-film / Bragg predictions and shift blue with angle", [] {
+        // Predictions with constant n_k = 1.552, n_m = 1.726 (see scene.hpp):
+        //   rock dove  air/keratin 595/air, one pi flip : 2 n d = (m + 1/2) lambda, m = 3 -> 527.6 nm
+        //   starling   air/keratin 320/melanin, two flips: 2 n d = m lambda,       m = 2 -> 496.6 nm
+        //   bronzewing Bragg 2 (n_m 99 + n_k 100)                                   -> 652.1 nm
+        struct Case { feather::Species species; double lo, hi, predicted, tolerance; };
+        for (const Case& c : {Case{feather::Species::RockDove, 480.0, 580.0, 527.6, 15.0},
+                              Case{feather::Species::Starling, 430.0, 580.0, 496.6, 20.0},
+                              Case{feather::Species::Bronzewing, 560.0, 760.0, 652.1, 25.0}}) {
+            const auto m = feather::sceneForSpecies(c.species).material;
+            auto peak = [&](double cosTheta, double lo, double hi) {
+                double best = -1.0, at = lo;
+                for (double l = lo; l <= hi; l += 0.5) {
+                    const double r = feather::materialReflectance(m, 1.0, cosTheta, l);
+                    if (r > best) { best = r; at = l; }
+                }
+                return at;
+            };
+            const double p0 = peak(1.0, c.lo, c.hi);
+            const double p45 = peak(std::cos(45.0 * std::numbers::pi / 180.0), c.lo - 80.0, c.hi);
+            std::cout << "  " << feather::speciesName(c.species) << ": peak " << p0 << " nm at 0 deg (predicted "
+                      << c.predicted << "), " << p45 << " nm at 45 deg\n";
+            require(std::abs(p0 - c.predicted) <= c.tolerance, std::string(feather::speciesName(c.species)) + " peak " + str(p0));
+            require(p45 < p0 - 10.0, std::string(feather::speciesName(c.species)) + " no blue shift: " + str(p45));
+        }
+        bool rejected = false;
+        try { feather::speciesFromName("peacock"); } catch (const std::invalid_argument&) { rejected = true; }
+        require(rejected, "unknown species accepted");
+    });
+
     test("thickness 0 gives no interference: Airy equals bare base Fresnel at every wavelength", [] {
         feather::ThinFilm film; // complex melanin base
         film.thicknessNm = 0.0;

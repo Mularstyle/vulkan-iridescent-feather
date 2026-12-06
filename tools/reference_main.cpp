@@ -3,6 +3,7 @@
 //   --samples N           : N-sample midpoint grid (same grid the GPU uses; for shader cross-checks)
 //   --model airy|multilayer : specular reflectance model (default airy = single thin film)
 //   --grid uniform|cmf|gauss|optimized : N-sample wavelength set (ignored for the dense grid), see core/spectral.hpp
+//   --species default|rockdove|starling|bronzewing : FeatherLab-based material preset (sets the model; see core/scene.hpp)
 // Output: linear sRGB PFM (before tone mapping) + a small JSON manifest next to it.
 #include "core/pfm.hpp"
 #include "core/sample_basis.hpp"
@@ -28,7 +29,8 @@ int parseInt(std::string_view text, int lo, int hi, const char* name) {
     return value;
 }
 void usage() {
-    std::cout << "Usage: feather-reference --out <file.pfm> [--width 1920] [--height 1080] [--samples 0|N] [--threads T] [--model airy|multilayer] [--grid uniform|cmf|gauss|optimized]\n";
+    std::cout << "Usage: feather-reference --out <file.pfm> [--width 1920] [--height 1080] [--samples 0|N] [--threads T] [--model airy|multilayer] [--grid uniform|cmf|gauss|optimized]\n"
+                 "       [--species default|rockdove|starling|bronzewing]\n";
 }
 }
 
@@ -38,6 +40,7 @@ int main(int argc, char** argv) {
         int width = 1920, height = 1080, samples = 0;
         feather::FilmModel model = feather::FilmModel::Airy;
         feather::GridKind gridKind = feather::GridKind::Midpoint;
+        feather::Species species = feather::Species::Default;
         int threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
         for (int i = 1; i < argc; ++i) {
             const std::string_view arg = argv[i];
@@ -57,14 +60,15 @@ int main(int argc, char** argv) {
                 else throw std::invalid_argument("--model must be airy or multilayer");
             }
             else if (arg == "--grid") gridKind = feather::gridFromName(value());
+            else if (arg == "--species") species = feather::speciesFromName(value());
             else if (arg == "--help") { usage(); return 0; }
             else throw std::invalid_argument("Unknown argument: " + std::string(arg));
         }
         if (outPath.empty()) { usage(); return 2; }
         if (outPath.has_parent_path()) std::filesystem::create_directories(outPath.parent_path());
 
-        feather::Scene scene = feather::defaultScene();
-        scene.material.model = model;
+        feather::Scene scene = feather::sceneForSpecies(species);
+        if (species == feather::Species::Default) scene.material.model = model; // presets fix their own model
         const feather::SpectralBasis basis = samples == 0 ? feather::makeSpectralBasis(feather::makeDenseGrid())
                                                           : feather::makeSampleBasis(gridKind, samples, scene.material);
         const auto start = std::chrono::steady_clock::now();
@@ -83,7 +87,8 @@ int main(int argc, char** argv) {
                  << "  \"cmf\": \"CIE 1931 2deg, Wyman-Sloan-Shirley 2013 multi-lobe fit\",\n"
                  << "  \"illuminant\": \"E (flat), white-balanced to linear sRGB (1,1,1)\",\n"
                  << "  \"width\": " << width << ", \"height\": " << height << ",\n"
-                 << "  \"model\": \"" << (model == feather::FilmModel::Multilayer ? "multilayer" : "airy") << "\",\n"
+                 << "  \"species\": \"" << feather::speciesName(species) << "\",\n"
+                 << "  \"model\": \"" << (scene.material.model == feather::FilmModel::Multilayer ? "multilayer" : "airy") << "\",\n"
                  << "  \"multilayer\": {\"layers\": [";
         for (int j = 0; j < m.stack.layerCount; ++j)
             manifest << (j ? ", " : "") << "{\"n\": [" << m.stack.layers[j].index.real() << ", " << m.stack.layers[j].index.imag()

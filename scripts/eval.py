@@ -247,6 +247,7 @@ def main() -> int:
         "",
         f"- GPU: {g['gpu']} (driver {g['driver_version']}), build {g['build_type']}, validation {'on' if g['validation'] else 'off'}",
         f"- Resolution {g['width']}x{g['height']}, warm-up {g['warmup_frames']}, measured {g['measured_frames']} frames, {g['presentation']}",
+        f"- Species preset: {ref_manifest.get('species', 'default')} (reference) / {g.get('species', 'default')} (GPU)",
         f"- Reflectance model: {ref_manifest.get('model', 'airy')} (reference) / {g.get('model', 'airy')} (GPU)",
         f"- GPU wavelength grid for N = 4..50: {g.get('grid', 'uniform')} (uniform midpoint / cmf importance / gauss-legendre / optimized weights)",
         f"- Reference: {ref_manifest.get('spectral_samples', 401)} samples, {ref_manifest.get('mode', 'dense')} on CPU (double)",
