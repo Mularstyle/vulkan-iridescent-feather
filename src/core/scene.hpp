@@ -101,6 +101,10 @@ struct Scene {
 };
 Scene defaultScene();
 
+// Pinhole camera frame in world space (unit vectors) and tan(verticalFov / 2). Shared by CPU rays and GPU push constants.
+struct CameraBasis { Vec3 eye, right, up, forward; double tanHalf = 0.0; };
+CameraBasis cameraBasis(const Camera& camera);
+
 struct Ray { Vec3 origin, direction; };
 // Ray through image-plane position (fx, fy) in PIXEL units (fx = px + 0.5 is the centre of pixel px).
 Ray primaryRay(const Camera& camera, double fx, double fy, int width, int height);

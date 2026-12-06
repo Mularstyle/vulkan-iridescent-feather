@@ -11,10 +11,6 @@
 layout(location = 0) out vec4 outColor;
 
 layout(std430, set = 0, binding = 0) readonly buffer SceneData {
-    vec4 eye;      // xyz camera position
-    vec4 right;    // xyz camera right  (unit)
-    vec4 up;       // xyz camera up     (unit)
-    vec4 forward;  // xyz camera forward(unit)
     vec4 camera;   // x = tan(verticalFov / 2), y = supersample grid G
     vec4 outline;  // x = half length L, y = W+, z = W-, w = rachis curve C
     vec4 rachis;   // x = rachis radius r0, y = quill length, z = rachis albedo, w = ragged
@@ -28,6 +24,10 @@ layout(std430, set = 0, binding = 0) readonly buffer SceneData {
 } scene;
 
 layout(push_constant, std430) uniform Push {
+    vec4 eye;         // xyz camera position (world)
+    vec4 right;       // xyz camera right  (unit)
+    vec4 up;          // xyz camera up     (unit)
+    vec4 forward;     // xyz camera forward(unit)
     uvec4 frame;      // x = width, y = height, z = first sample index, w = sample count
     vec4 lights[2];   // xyz = position, w = intensity
     uint toneMap;     // 0 = write linear radiance (evaluation), 1 = exposure + clamp (display; swapchain applies sRGB OETF)
@@ -238,8 +238,8 @@ void main() {
             vec2 fp = pixel + (vec2(sx, sy) + 0.5) / float(G);
             float x = (2.0 * fp.x / size.x - 1.0) * tanHalf * aspect;
             float y = (1.0 - 2.0 * fp.y / size.y) * tanHalf;
-            vec3 dir = normalize(scene.forward.xyz + scene.right.xyz * x + scene.up.xyz * y);
-            rgb += shadeRay(scene.eye.xyz, dir);
+            vec3 dir = normalize(pc.forward.xyz + pc.right.xyz * x + pc.up.xyz * y);
+            rgb += shadeRay(pc.eye.xyz, dir);
         }
     rgb /= float(G * G); // box filter
     if (pc.toneMap != 0u) rgb = clamp(rgb * pc.exposure, 0.0, 1.0);

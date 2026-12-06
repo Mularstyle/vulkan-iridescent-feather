@@ -23,14 +23,16 @@ void destroyBuffer(VkDevice device, GpuBuffer& buffer) noexcept;
 std::uint32_t findMemoryType(VkPhysicalDevice physical, std::uint32_t typeBits, VkMemoryPropertyFlags required);
 void checkVk(VkResult result, const char* operation);
 
-// Must match `Push` in shaders/feather.frag (std430 push-constant layout, 56 bytes).
+// Must match `Push` in shaders/feather.frag (std430 push-constant layout, 120 bytes;
+// Vulkan guarantees maxPushConstantsSize >= 128). The camera lives here so the viewer can orbit it per frame.
 struct FeatherPush {
+    float eye[4]{}, right[4]{}, up[4]{}, forward[4]{}; // world space; w unused
     std::uint32_t width = 0, height = 0, sampleOffset = 0, sampleCount = 0;
     float lights[2][4]{};
     std::uint32_t toneMap = 0;
     float exposure = 1.0f;
 };
-static_assert(sizeof(FeatherPush) == 56, "push constant layout must match the shader");
+static_assert(sizeof(FeatherPush) == 120, "push constant layout must match the shader");
 
 // One spectral configuration inside the shared sample array.
 struct SpectralConfig {
@@ -46,7 +48,9 @@ public:
     // Records viewport/scissor, pipeline, descriptor set, push constants and a 3-vertex draw.
     // Must be called inside vkCmdBeginRendering with a single colour attachment of `format`.
     void draw(VkCommandBuffer command, VkFormat format, VkExtent2D extent, const FeatherPush& push);
+    // Push constants for the scene's own camera (benchmark/evaluation) or for any other camera (interactive orbit).
     FeatherPush makePush(VkExtent2D extent, const SpectralConfig& config, bool toneMap, float exposure) const;
+    FeatherPush makePush(VkExtent2D extent, const SpectralConfig& config, bool toneMap, float exposure, const Camera& camera) const;
     const std::vector<SpectralConfig>& configs() const { return configs_; }
     const SpectralConfig& config(std::uint32_t samples) const;
     bool sceneBufferDeviceLocal() const { return buffer_.deviceLocal; }

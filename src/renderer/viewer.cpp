@@ -101,7 +101,26 @@ public:
             if (key == GLFW_KEY_ESCAPE) glfwSetWindowShouldClose(window, GLFW_TRUE);
             if (key >= GLFW_KEY_1 && key <= GLFW_KEY_5) self->samples_ = kKeySamples[static_cast<std::size_t>(key - GLFW_KEY_1)];
             if (key == GLFW_KEY_SPACE) self->orbit_ = !self->orbit_;
+            if (key == GLFW_KEY_R) self->resetCamera();
         });
+        // Orbit camera: left-drag rotates around the feather, wheel zooms. Display only; benchmark keeps the scene camera.
+        glfwSetMouseButtonCallback(window_, [](GLFWwindow* window, int button, int action, int) {
+            if (button != GLFW_MOUSE_BUTTON_LEFT) return;
+            auto* self = static_cast<Viewer*>(glfwGetWindowUserPointer(window));
+            self->dragging_ = action == GLFW_PRESS;
+            glfwGetCursorPos(window, &self->lastCursorX_, &self->lastCursorY_);
+        });
+        glfwSetCursorPosCallback(window_, [](GLFWwindow* window, double x, double y) {
+            auto* self = static_cast<Viewer*>(glfwGetWindowUserPointer(window));
+            if (!self->dragging_) return;
+            self->rotateCamera(x - self->lastCursorX_, y - self->lastCursorY_);
+            self->lastCursorX_ = x;
+            self->lastCursorY_ = y;
+        });
+        glfwSetScrollCallback(window_, [](GLFWwindow* window, double, double yOffset) {
+            static_cast<Viewer*>(glfwGetWindowUserPointer(window))->zoomCamera(yOffset);
+        });
+        resetCamera();
 
         // vk-bootstrap enables the Windows surface extensions; GLFW owns window creation only.
         vkb::InstanceBuilder instanceBuilder;
@@ -239,9 +258,31 @@ private:
         ++swapchainCount_;
         std::cout << "Swapchain: " << swapchain_.extent.width << 'x' << swapchain_.extent.height << '\n';
     }
+    // Spherical orbit around the scene target (the origin): yaw around +Y, pitch above the feather plane, distance.
+    void resetCamera() {
+        const Camera cam = defaultScene().camera;
+        const Vec3 d = cam.eye - cam.target;
+        camDistance_ = length(d);
+        camPitch_ = std::asin(d.y / camDistance_);
+        camYaw_ = std::atan2(d.z, d.x);
+    }
+    void rotateCamera(double dxPixels, double dyPixels) {
+        constexpr double kRadPerPixel = 0.005;
+        // Pitch stays above the plane: the shader shades the front side only (rays must travel downward).
+        constexpr double kMinPitch = 5.0 * 3.14159265358979 / 180.0, kMaxPitch = 85.0 * 3.14159265358979 / 180.0;
+        camYaw_ += dxPixels * kRadPerPixel;
+        camPitch_ = std::clamp(camPitch_ + dyPixels * kRadPerPixel, kMinPitch, kMaxPitch);
+    }
+    void zoomCamera(double wheelSteps) { camDistance_ = std::clamp(camDistance_ * std::pow(0.9, wheelSteps), 1.0, 10.0); }
+    Camera orbitCamera() const {
+        Camera cam = defaultScene().camera;
+        const double c = std::cos(camPitch_);
+        cam.eye = cam.target + Vec3{c * std::cos(camYaw_), std::sin(camPitch_), c * std::sin(camYaw_)} * camDistance_;
+        return cam;
+    }
     FeatherPush displayPush() {
         const auto& config = featherPass_.config(samples_);
-        FeatherPush push = featherPass_.makePush(swapchain_.extent, config, true, kDisplayExposure);
+        FeatherPush push = featherPass_.makePush(swapchain_.extent, config, true, kDisplayExposure, orbitCamera());
         const double now = glfwGetTime();
         if (orbit_) {
             if (!orbitStarted_) { orbitAngle_ = std::atan2(push.lights[1][2], push.lights[1][0]); orbitStarted_ = true; }
@@ -362,7 +403,7 @@ private:
         lastTitle_ = now;
         std::ostringstream title;
         title << "Iridescent Feather | " << samples_ << " spectral samples | GPU " << std::fixed << std::setprecision(3) << gpuMs
-              << " ms | keys 1-5: 8/16/32/50/401, Space: orbit light";
+              << " ms | 1-5: 8/16/32/50/401 | drag: rotate, wheel: zoom, R: reset | Space: orbit light";
         glfwSetWindowTitle(window_, title.str().c_str());
     }
     void destroyOffscreen() noexcept {
@@ -576,6 +617,9 @@ private:
     std::uint32_t samples_ = 16, timestampValidBits_ = 0;
     float timestampPeriodNs_ = 1.0f;
     double orbitAngle_ = 0.0, lastTime_ = 0.0, lastTitle_ = 0.0;
+    bool dragging_ = false;
+    double lastCursorX_ = 0.0, lastCursorY_ = 0.0;
+    double camYaw_ = 0.0, camPitch_ = 0.0, camDistance_ = 1.0; // orbit camera state [rad, rad, feather units]
     FeatherPass featherPass_;
     VkQueryPool queries_{};
     VkImage offImage_{};

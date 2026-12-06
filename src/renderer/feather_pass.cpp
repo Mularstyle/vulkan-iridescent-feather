@@ -28,7 +28,7 @@ void put(float* dst, double x, double y = 0.0, double z = 0.0, double w = 0.0) {
     dst[0] = static_cast<float>(x); dst[1] = static_cast<float>(y);
     dst[2] = static_cast<float>(z); dst[3] = static_cast<float>(w);
 }
-constexpr std::size_t kHeaderVec4 = 13; // must match the fixed members of SceneData in feather.frag
+constexpr std::size_t kHeaderVec4 = 9; // must match the fixed members of SceneData in feather.frag
 }
 
 void checkVk(VkResult result, const char* operation) {
@@ -96,28 +96,21 @@ void FeatherPass::create(VkPhysicalDevice physical, VkDevice device, const Scene
     for (std::size_t i = 0; i < bases.size(); ++i) { configs_[i].offset = total; total += configs_[i].count; }
 
     std::vector<float> data((kHeaderVec4 + total) * 4, 0.0f);
-    // Camera basis: identical formulas to primaryRay() (scene.cpp), evaluated in double then rounded.
+    // Camera position/basis are push constants (makePush); only the field of view and supersampling are here.
     const Camera& cam = scene.camera;
-    const Vec3 f = normalize(cam.target - cam.eye);
-    const Vec3 r = normalize(cross(f, cam.up));
-    const Vec3 u = cross(r, f);
     float* h = data.data();
-    put(h + 0, cam.eye.x, cam.eye.y, cam.eye.z);
-    put(h + 4, r.x, r.y, r.z);
-    put(h + 8, u.x, u.y, u.z);
-    put(h + 12, f.x, f.y, f.z);
-    put(h + 16, std::tan(cam.verticalFovDeg * std::numbers::pi / 360.0), cam.supersampleGrid);
+    put(h + 0, std::tan(cam.verticalFovDeg * std::numbers::pi / 360.0), cam.supersampleGrid);
     const Feather& F = scene.feather;
-    put(h + 20, F.halfLength, F.widthPos, F.widthNeg, F.rachisCurve);
-    put(h + 24, F.rachisRadius, F.quillLength, F.rachisAlbedo, F.ragged);
-    put(h + 28, F.barbPeriod, F.barbSlope, F.barbTanBase, F.barbTanGain);
-    put(h + 32, F.barbCurvature, F.barbJitter, F.gapWidth);
-    put(h + 36, F.barbulePeriod, F.barbuleSlope, F.thicknessVariation, F.thicknessGradient);
+    put(h + 4, F.halfLength, F.widthPos, F.widthNeg, F.rachisCurve);
+    put(h + 8, F.rachisRadius, F.quillLength, F.rachisAlbedo, F.ragged);
+    put(h + 12, F.barbPeriod, F.barbSlope, F.barbTanBase, F.barbTanGain);
+    put(h + 16, F.barbCurvature, F.barbJitter, F.gapWidth);
+    put(h + 20, F.barbulePeriod, F.barbuleSlope, F.thicknessVariation, F.thicknessGradient);
     const Material& m = scene.material;
-    put(h + 40, m.film.ambientIndex, m.film.filmIndex, m.film.thicknessNm, m.roughnessAlpha);
-    put(h + 44, m.film.baseIndex.real(), m.film.baseIndex.imag(), m.diffuseAlbedo);
+    put(h + 24, m.film.ambientIndex, m.film.filmIndex, m.film.thicknessNm, m.roughnessAlpha);
+    put(h + 28, m.film.baseIndex.real(), m.film.baseIndex.imag(), m.diffuseAlbedo);
     const std::uint32_t seedBits[4] = {F.seed, 0u, 0u, 0u}; // uvec4 member: copied bit-exact, never converted
-    std::memcpy(h + 48, seedBits, sizeof(seedBits));
+    std::memcpy(h + 32, seedBits, sizeof(seedBits));
     float* s = h + kHeaderVec4 * 4;
     for (const auto& basis : bases)
         for (std::size_t k = 0; k < basis.lambdaNm.size(); ++k, s += 4)
@@ -226,7 +219,18 @@ void FeatherPass::draw(VkCommandBuffer command, VkFormat format, VkExtent2D exte
 }
 
 FeatherPush FeatherPass::makePush(VkExtent2D extent, const SpectralConfig& config, bool toneMap, float exposure) const {
+    return makePush(extent, config, toneMap, exposure, scene_.camera);
+}
+
+FeatherPush FeatherPass::makePush(VkExtent2D extent, const SpectralConfig& config, bool toneMap, float exposure,
+                                  const Camera& camera) const {
     FeatherPush push;
+    // Same basis as primaryRay() (scene.cpp), evaluated in double then rounded to float.
+    const CameraBasis b = cameraBasis(camera);
+    put(push.eye, b.eye.x, b.eye.y, b.eye.z);
+    put(push.right, b.right.x, b.right.y, b.right.z);
+    put(push.up, b.up.x, b.up.y, b.up.z);
+    put(push.forward, b.forward.x, b.forward.y, b.forward.z);
     push.width = extent.width;
     push.height = extent.height;
     push.sampleOffset = config.offset;

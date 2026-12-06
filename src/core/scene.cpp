@@ -33,17 +33,24 @@ std::uint32_t hash32(std::uint32_t x) {
 }
 double hashToUnit(std::uint32_t h) { return static_cast<double>(h >> 8) * (1.0 / 16777216.0); }
 
+CameraBasis cameraBasis(const Camera& cam) {
+    // forward f = towards the target, right r = f x worldUp, up u = r x f (right-handed, world +Y up).
+    CameraBasis b;
+    b.eye = cam.eye;
+    b.forward = normalize(cam.target - cam.eye);
+    b.right = normalize(cross(b.forward, cam.up));
+    b.up = cross(b.right, b.forward);
+    b.tanHalf = std::tan(cam.verticalFovDeg * kPi / 360.0);
+    return b;
+}
+
 Ray primaryRay(const Camera& cam, double fx, double fy, int width, int height) {
-    // Camera basis in world space: forward f, right r, up u.
-    const Vec3 f = normalize(cam.target - cam.eye);
-    const Vec3 r = normalize(cross(f, cam.up));
-    const Vec3 u = cross(r, f);
-    const double tanHalf = std::tan(cam.verticalFovDeg * kPi / 360.0);
+    const CameraBasis b = cameraBasis(cam);
     const double aspect = static_cast<double>(width) / height;
     // Pixel-space position -> image plane at distance 1. +x right, +y up (fy grows downward).
-    const double x = (2.0 * fx / width - 1.0) * tanHalf * aspect;
-    const double y = (1.0 - 2.0 * fy / height) * tanHalf;
-    return {cam.eye, normalize(f + r * x + u * y)};
+    const double x = (2.0 * fx / width - 1.0) * b.tanHalf * aspect;
+    const double y = (1.0 - 2.0 * fy / height) * b.tanHalf;
+    return {b.eye, normalize(b.forward + b.right * x + b.up * y)};
 }
 Ray primaryRay(const Camera& cam, int px, int py, int width, int height) {
     return primaryRay(cam, px + 0.5, py + 0.5, width, height);
