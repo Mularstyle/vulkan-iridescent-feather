@@ -229,6 +229,17 @@
     const oetf = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
     return `rgb(${[r, g, b].map((c) => Math.round(255 * oetf(c / m))).join(',')})`;
   }
+  // Colour of the whole reflected spectrum R(lambda) at one angle (illuminant E, dense 401 weights), brightness
+  // normalised so the hue is readable. A mix like purple (red + blue peaks) cannot come from one peak wavelength.
+  function reflectColor(m, cosTheta) {
+    const R = Spectral.reflectanceFunction(m, cosTheta, 1);
+    let r = 0, g = 0, b = 0;
+    for (const row of D.dense401) { const v = R(row[0]); r += v * row[1]; g += v * row[2]; b += v * row[3]; }
+    [r, g, b] = [r, g, b].map((v) => Math.max(0, v));
+    const k = Math.max(r, g, b) || 1;
+    const oetf = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
+    return `rgb(${[r, g, b].map((c) => Math.round(255 * oetf(c / k))).join(',')})`;
+  }
   function probeHud(force) {
     const now = performance.now();
     if (!force && now - probeAt < 90) return;
@@ -279,7 +290,7 @@
     document.querySelectorAll('.gbtn').forEach((c) => c.classList.toggle('sel', c.dataset.grid === S.grid));
   }
 
-  // Portrait: a 16x16 pixel gem whose facets are the species' peak colour at 0 deg (upper facets) and 45 deg
+  // Portrait: a 16x16 pixel gem whose facets are the species' reflected colour at 0 deg (upper facets) and 45 deg
   // (lower facets) incidence, from the JS port of the reflectance. Upscaled with image-rendering: pixelated.
   function gem(c0, c45) {
     const cv = document.createElement('canvas'); cv.width = cv.height = 16;
@@ -304,7 +315,7 @@
       const c0 = Spectral.curve(m, 1.0, 1).peak, c45 = Spectral.curve(m, Math.cos(45 * DEG), 1).peak;
       const el = document.createElement('button');
       el.className = 'pbtn card';
-      el.innerHTML = `<span class="gem" style="background-image:${gem(lambdaColor(c0), lambdaColor(c45))}"></span>
+      el.innerHTML = `<span class="gem" style="background-image:${gem(reflectColor(m, 1.0), reflectColor(m, Math.cos(45 * DEG)))}"></span>
         <span class="cname">${sp.name}</span><span class="ckey">${i + 1}</span>`;
       el.title = `${sp.sub} — peak ${c0} nm at 0°, ${c45} nm at 45°`;
       el.onclick = () => selectSpecies(i);
@@ -383,12 +394,15 @@
     else if (k === ' ') { S.orbit = !S.orbit; touch(); }
     else if (k === 't') { S.turntable = !S.turntable; S.ttStart = performance.now(); S.ttYaw0 = S.yaw; touch(); }
     else if (k === 'r') { Object.assign(S, { yaw: home.yaw, pitch: home.pitch, dist: home.dist, turntable: false, orbit: false, orbitAngle: null }); touch(); }
-    else if (k === 'Escape') closeSpectrum();
+    else if (k === 'Escape') { closeSpectrum(); hud('about').hidden = true; }
+    else if (k === 'i' || k === '?') hud('about').hidden = !hud('about').hidden;
     else if (k === 'h') document.body.classList.toggle('nohud');
     else return;
     e.preventDefault(); updateHud();
   });
   hud('specClose').onclick = closeSpectrum;
+  hud('aboutClose').onclick = hud('aboutStart').onclick = () => { hud('about').hidden = true; };
+  hud('modeAbout').onclick = () => { hud('about').hidden = !hud('about').hidden; };
   hud('modeTT').onclick = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 't' }));
   hud('modeOrbit').onclick = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ' }));
   hud('modeReset').onclick = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r' }));
