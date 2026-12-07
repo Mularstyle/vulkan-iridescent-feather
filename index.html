@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Iridescent Feather — spectral thin-film viewer</title>
+<title>How Few Wavelengths Does an Iridescent Feather Need? — spectral thin-film viewer</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap" rel="stylesheet">
@@ -100,7 +100,19 @@
   #specInfo { font-family: "VT323", monospace; font-weight: normal; font-size: 18px; line-height: 1.15; max-width: 380px; }
   #specClose { float: right; margin-top: -2px; padding: 4px 8px; }
   #fatal { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000c; font-size: 14px; line-height: 2; z-index: 9; text-align: center; padding: 20px; }
-  #fatal[hidden], #spectrum[hidden] { display: none; }
+  #fatal[hidden], #spectrum[hidden], #about[hidden] { display: none; }
+  /* about panel: project summary + links (the viewer is the project page) */
+  #about { position: fixed; z-index: 6; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(720px, 94vw);
+           max-height: 90vh; overflow: auto; pointer-events: auto; text-shadow: 2px 2px 0 var(--ink); }
+  #about h1 { font-size: 16px; line-height: 1.5; color: var(--gold); margin: 6px 0 4px; }
+  #about .by { font-family: "VT323", monospace; font-weight: normal; font-size: 18px; color: #aeb8e0; margin-bottom: 8px; }
+  #about p, #about li { font-family: "VT323", monospace; font-weight: normal; font-size: 20px; line-height: 1.15; margin: 6px 0; }
+  #about ul { margin: 4px 0; padding-left: 22px; }
+  #about b { color: var(--gold); font-weight: normal; }
+  #about a { color: var(--sky); }
+  #about .links { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  #about .links a { text-decoration: none; }
+  #aboutClose { float: right; margin-top: -2px; padding: 4px 8px; }
   @media (max-width: 1100px) { #help { display: none; } .card { width: 80px; } .gem { width: 36px; height: 36px; } #score { width: 250px; }
     #spName { font-size: 12px; } .big { font-size: 16px; } #foot { font-size: 13px; } .pbtn { font-size: 8px; padding: 6px 6px; } }
 </style>
@@ -131,7 +143,7 @@
   <div id="controls">
     <span class="label">N</span><span id="nButtons" style="display:flex;gap:2px"></span>
     <button class="pbtn gbtn" data-grid="uniform">UNIFORM</button><button class="pbtn gbtn" data-grid="optimized">OPTIMIZED</button>
-    <button class="pbtn mbtn" id="modeTT">TURNTABLE</button><button class="pbtn mbtn" id="modeOrbit">LIGHT</button><button class="pbtn mbtn" id="modeReset">RESET</button>
+    <button class="pbtn mbtn" id="modeTT">TURNTABLE</button><button class="pbtn mbtn" id="modeOrbit">LIGHT</button><button class="pbtn mbtn" id="modeReset">RESET</button><button class="pbtn mbtn" id="modeAbout">ABOUT</button>
   </div>
   <div id="cards"></div>
 </div>
@@ -142,10 +154,13 @@
   <b>1-5 / ← →</b> species<br>
   <b>↑ ↓</b> samples N · <b>G</b> grid<br>
   <b>SPACE</b> light orbit · <b>T</b> turntable<br>
-  <b>R</b> reset · <b>H</b> hide HUD
+  <b>R</b> reset · <b>H</b> hide HUD<br>
+  <b>I</b> about this project
 </div>
 
 <div id="foot" class="hud">
+  <a href="https://github.com/Mularstyle/vulkan-iridescent-feather" target="_blank" rel="noopener">code</a> ·
+  <a href="https://github.com/Mularstyle/vulkan-iridescent-feather/releases/latest/download/report.pdf" target="_blank" rel="noopener">report (PDF)</a> ·
   Feather = WebGL2 port of the Vulkan spectral renderer (same math, same samples) · scenery is decoration ·
   <span id="glInfo"></span> · <a href="https://threejs.org" target="_blank" rel="noopener">three.js</a> (MIT) ·
   fonts Press Start 2P, VT323 (OFL)
@@ -158,6 +173,30 @@
   <div class="label" style="margin-top:6px">REFLECTANCE SPECTRUM</div>
   <div id="specPlot"></div>
   <div id="specInfo"></div>
+</div>
+
+<div id="about" class="panel">
+  <button class="pbtn" id="aboutClose">X</button>
+  <div class="label" style="margin-top:6px">ABOUT THIS PROJECT</div>
+  <h1>How Few Wavelengths Does an Iridescent Feather Need?</h1>
+  <div class="by">Dachatorn Chitnatham · 2110479 Computer Graphics term project, 2026</div>
+  <p>Feather barbules are thin keratin and melanin layers. Interference in them makes the colour change with viewing
+     angle, which RGB rendering cannot represent. A spectral renderer sums <b>N</b> wavelengths per pixel, and its cost
+     grows with N. <b>Question:</b> how small can N be and still stay within 5 % of a dense reference?</p>
+  <ul>
+    <li><b>Method</b>: Vulkan fragment shader, N = 4 ... 50, GPU timestamps; CPU reference with 401 wavelengths in double
+        precision; relative RMSE in linear RGB before tone mapping, plus FLIP.</li>
+    <li><b>Result</b> (RTX 3050 Laptop, 1920×1080): single film N = 6 (4.79 %, 1.38 ms); multilayer N = 8 (1.92 %, 6.00 ms).
+        Material-fitted weights reach the target at N = 4 and 6.</li>
+    <li><b>Species</b> (structures from Yu et al. 2024): rock dove N = 16, starling N = 6, bronzewing N = 8. The answer depends on the nanostructure.</li>
+    <li><b>Limits</b>: numerical convergence within the model only, not validated against real feathers; one GPU; illuminant E.</li>
+  </ul>
+  <p>This page runs the same shader math in WebGL2: change N and see the error live. The scenery is decoration.</p>
+  <div class="links">
+    <a class="pbtn" href="https://github.com/Mularstyle/vulkan-iridescent-feather/releases/latest/download/report.pdf" target="_blank" rel="noopener">REPORT PDF</a>
+    <a class="pbtn" href="https://github.com/Mularstyle/vulkan-iridescent-feather" target="_blank" rel="noopener">CODE</a>
+    <button class="pbtn sel" id="aboutStart">START VIEWER</button>
+  </div>
 </div>
 
 <div id="fatal" hidden>This viewer needs WebGL2 with float render targets (EXT_color_buffer_float).<br>Try a recent Chrome, Edge or Firefox on a desktop GPU.</div>
