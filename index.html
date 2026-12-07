@@ -120,6 +120,9 @@
   <div class="row"><span class="label">ERROR</span><span id="errVal" class="t10">--</span></div>
   <div class="row"><div class="bar"><div id="errBar" class="bar-fill good" style="width:0"></div></div></div>
   <div class="note">relRMSE vs dense 401 · Vulkan run, 1920×1080 default view</div>
+  <div class="row"><span class="label">LIVE ERROR</span><span id="liveVal" class="t10">--</span></div>
+  <div class="row"><div class="bar"><div id="liveBar" class="bar-fill good" style="width:0"></div></div></div>
+  <div class="note" id="liveNote">this view in your browser vs dense 401</div>
   <div class="row"><span class="label">GPU</span><span id="gpuVal" class="t10">--</span></div>
   <div class="row"><span class="label">QUALITY</span><span id="quality" class="note">--</span></div>
 </div>
@@ -159,8 +162,7 @@
 
 <div id="fatal" hidden>This viewer needs WebGL2 with float render targets (EXT_color_buffer_float).<br>Try a recent Chrome, Edge or Firefox on a desktop GPU.</div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
-<script>window.THREE || document.write('<script src="vendor/three.min.js"><\/script>')</script>
+<script src="vendor/three.min.js"></script>
 <script src="data/basis.js"></script>
 <script src="data/official.js"></script>
 <script src="js/feather_shader.js"></script>

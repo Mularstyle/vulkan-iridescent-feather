@@ -19,9 +19,9 @@
 <p>Developer page. Serve the repository root over HTTP (for example <code>python -m http.server</code>) and open
 <code>/web/verify.html</code>; it reads the Vulkan PFMs from <code>results/</code>, which are not published.</p>
 <div id="out">running…</div>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
-<script>window.THREE || document.write('<script src="vendor/three.min.js"><\/script>')</script>
+<script src="vendor/three.min.js"></script>
 <script src="data/basis.js"></script>
+<script src="data/official.js"></script>
 <script src="js/feather_shader.js"></script>
 <script src="js/spectral.js"></script>
 <script src="js/feather_pass.js"></script>
@@ -96,7 +96,7 @@
         const ok = e <= 0.005; allOk = allOk && ok;
         cell = `<td>${(100 * e).toFixed(4)} %</td><td class="${ok ? 'ok' : 'bad'}">${ok ? 'yes' : 'NO'}</td>`;
       } catch (err) { allOk = false; cell = `<td colspan="2" class="bad">${String(err.message || err)}</td>`; }
-      lines.push(`<tr><td>${name}</td>${cell}</tr>`); show();
+      lines.push(`<tr><td>${name}</td>${cell}</tr>`); show(); await new Promise((r) => setTimeout(r, 0));
     }
     lines.push('</table>');
     // 2) JS reflectance peaks vs tests/brdf_tests.cpp (0 and 45 deg, 0.5 nm search, same windows)
@@ -107,6 +107,20 @@
       const p0 = Spectral.peakIn(m, 1.0, lo, hi), p45 = Spectral.peakIn(m, Math.cos(Math.PI / 4), lo - 80, hi);
       const ok = p0 === p0c && p45 === p45c; allOk = allOk && ok;
       lines.push(`<tr><td>${name}</td><td>${p0} (${p0c})</td><td>${p45} (${p45c})</td><td class="${ok ? 'ok' : 'bad'}">${ok ? 'yes' : 'NO'}</td></tr>`);
+    }
+    lines.push('</table>');
+    // 3) live-error metric (main.js updateLive) at the Vulkan evaluation setup vs scripts/eval.py numbers
+    lines.push('<table><tr><th>live relRMSE, 1920×1080, uniform</th><th>web N vs web dense</th><th>Vulkan eval</th><th>match (±0.01 pt)</th></tr>');
+    const O = window.FEATHER_OFFICIAL || {};
+    for (const [name, n] of [['default_airy', 6], ['default_multilayer', 8], ['rockdove', 8], ['starling', 8], ['bronzewing', 8]]) {
+      const off = O[name] && O[name].uniform && O[name].uniform[n];
+      if (!off) { lines.push(`<tr><td>${name} N=${n}</td><td colspan="3">no official.js entry</td></tr>`); continue; }
+      const t0 = performance.now();
+      const e = relRmse(renderLinear(name, 'uniform', n), renderLinear(name, 'uniform', 401));
+      const ok = Math.abs(100 * e - 100 * off.rel_rmse) <= 0.01; allOk = allOk && ok;
+      lines.push(`<tr><td>${name} N=${n}</td><td>${(100 * e).toFixed(3)} %</td><td>${(100 * off.rel_rmse).toFixed(3)} %</td><td class="${ok ? 'ok' : 'bad'}">${ok ? 'yes' : 'NO'}</td><td>${((performance.now() - t0) / 1000).toFixed(1)} s</td></tr>`);
+      show();
+      await new Promise((r) => setTimeout(r, 0)); // let the page repaint between heavy renders
     }
     lines.push('</table>');
     lines.push(`<p id="verdict" class="${allOk ? 'ok' : 'bad'}">${allOk ? 'ALL CHECKS PASS' : 'SOME CHECKS FAIL'}</p>`);

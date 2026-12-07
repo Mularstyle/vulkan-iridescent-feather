@@ -23,6 +23,12 @@
   if (!(renderer.capabilities.isWebGL2 && gl.getExtension('EXT_color_buffer_float'))) {
     document.getElementById('fatal').hidden = false;
   }
+  canvas.addEventListener('webglcontextlost', (e) => { // GPU watchdog reset or driver hiccup
+    e.preventDefault();
+    const f = document.getElementById('fatal');
+    f.innerHTML = 'The GPU reset the WebGL context (a frame took too long).<br>Reload the page; use a smaller N or window on slow GPUs.';
+    f.hidden = false;
+  });
   const pass = new FeatherPassJS.FeatherPass(renderer, D);
   const diorama = new DioramaJS.Diorama();
   const cam3 = new THREE.PerspectiveCamera(2 * Math.atan(D.camera.tan_half_fov) / DEG, 16 / 9, 0.05, 200);
@@ -116,6 +122,62 @@
     S.dirty = false;
   }
 
+  // ---------- live error: this view, N samples vs dense 401, linear radiance (mode 1, before exposure/tone map) ----------
+  // Same metric as scripts/eval.py relative_rmse: sqrt(sum (t - r)^2 / sum r^2) over all pixels and RGB channels.
+  // Rendered at 1/LIVE_DIV of the canvas size (same camera and supersampling as the material) to keep it cheap;
+  // the dense image is cached per view so switching N or grid only re-renders the N-sample image.
+  const LIVE_DIV = 4;
+  const liveRT = new THREE.WebGLRenderTarget(1, 1, { type: THREE.FloatType, format: THREE.RGBAFormat, depthBuffer: false,
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+  // The dense image is the expensive part (a 6-layer stack x 401 wavelengths is seconds on an integrated GPU), so it
+  // is rendered incrementally: a few scissor tiles per frame within FRAME_WORK, then read back once complete.
+  const denseRT = new THREE.WebGLRenderTarget(1, 1, { type: THREE.FloatType, format: THREE.RGBAFormat, depthBuffer: false,
+    minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+  const FRAME_WORK = 3e7; // wavelength x interface evaluations per frame for the dense job (~2 ms on an RTX 3050)
+  const live = { key: '', value: null, ms: 0, size: [0, 0], dense: { key: '', img: null }, job: null };
+  const viewKey = () => [species().id, S.grid, S.yaw.toFixed(5), S.pitch.toFixed(5), S.dist.toFixed(5), S.orbitAngle, W, H].join('|');
+  function renderLinear(n, w, h) {
+    liveRT.setSize(w, h);
+    pass.render(featherOpts({ n, mode: 1, target: liveRT, fullW: w, fullH: h, clear: true }));
+    const px = new Float32Array(w * h * 4);
+    renderer.readRenderTargetPixels(liveRT, 0, 0, w, h, px);
+    return px;
+  }
+  function updateLive() {
+    if (N() === 401) { live.job = null; return; }
+    const vk = viewKey(), key = vk + '|' + N();
+    if (key === live.key) return;
+    const w = Math.max(16, Math.round(W / LIVE_DIV)), h = Math.max(16, Math.round(H / LIVE_DIV));
+    if (live.dense.key !== vk) {
+      // start or continue the incremental dense render for this view
+      if (!live.job || live.job.key !== vk) {
+        const m = material(), G = Math.round(m.header[0][1]), layers = m.model === 1 ? Math.max(1, m.layers) : 1;
+        const tile = Math.max(8, Math.floor(Math.sqrt(FRAME_WORK / (G * G * 401 * layers))));
+        const tiles = [];
+        for (let y = 0; y < h; y += tile) for (let x = 0; x < w; x += tile) tiles.push([x, y, Math.min(tile, w - x), Math.min(tile, h - y)]);
+        denseRT.setSize(w, h);
+        renderer.setRenderTarget(denseRT); renderer.setClearColor(0x000000, 1); renderer.clear(); renderer.setRenderTarget(null);
+        live.job = { key: vk, w, h, tiles, next: 0, t0: performance.now() };
+      }
+      const job = live.job, t0 = performance.now();
+      while (job.next < job.tiles.length && performance.now() - t0 < 12) {
+        pass.render(featherOpts({ n: 401, mode: 1, target: denseRT, fullW: w, fullH: h, rect: job.tiles[job.next++] }));
+      }
+      if (job.next < job.tiles.length) { live.progress = job.next / job.tiles.length; updateHud(); return; }
+      const img = new Float32Array(w * h * 4);
+      renderer.readRenderTargetPixels(denseRT, 0, 0, w, h, img);
+      live.dense = { key: vk, img, ms: performance.now() - job.t0 };
+      live.job = null;
+    }
+    const t0 = performance.now();
+    const t = renderLinear(N(), w, h), r = live.dense.img;
+    let num = 0, den = 0;
+    for (let i = 0; i < r.length; i += 4) for (let c = 0; c < 3; c++) { const d = t[i + c] - r[i + c]; num += d * d; den += r[i + c] * r[i + c]; }
+    live.value = den > 0 ? Math.sqrt(num / den) : null;
+    live.key = key; live.ms = performance.now() - t0; live.size = [w, h];
+    updateHud();
+  }
+
   // ---------- frame loop ----------
   let last = performance.now();
   function frame(now) {
@@ -129,7 +191,8 @@
     }
     if (S.orbit) { if (S.orbitAngle === null) S.orbitAngle = Math.atan2(D.lights[1][2], D.lights[1][0]); S.orbitAngle += 0.6 * dt; touch(); }
     if (!S.fullQuality && !S.turntable && !S.orbit && now - S.lastInteract > 180) { S.fullQuality = true; S.dirty = true; }
-    if (S.dirty) { renderFeather(); probeHud(); }
+    if (S.dirty) { renderFeather(); probeHud(); updateHud(); }
+    else if (S.fullQuality && !S.turntable && !S.orbit && !drag && now - S.lastInteract > 400) updateLive();
     pollTimer();
 
     const L = lights();
@@ -192,10 +255,21 @@
     hud('gridVal').textContent = n === 401 ? 'DENSE 1 nm' : S.grid.toUpperCase();
     const e = n === 401 ? 0 : officialFor(sp.id, S.grid, n);
     hud('errVal').textContent = n === 401 ? 'REFERENCE' : e === null ? 'n/a' : (100 * e).toFixed(e < 0.001 ? 3 : 2) + ' %';
-    // error bar: log scale, full at 20 %, empty at 0.01 %
-    const fill = n === 401 || e === null ? 0 : Math.max(0, Math.min(1, (Math.log10(e) + 4) / (Math.log10(0.2) + 4)));
-    hud('errBar').style.width = (100 * fill).toFixed(1) + '%';
-    hud('errBar').className = 'bar-fill ' + (e !== null && e > 0.05 ? 'bad' : e !== null && e > 0.01 ? 'mid' : 'good');
+    // error bars: log scale, full at 20 %, empty at 0.01 %; green <= 1 %, yellow <= 5 % (project target), red above
+    const bar = (id, err) => {
+      const fill = err === null || err <= 0 ? 0 : Math.max(0, Math.min(1, (Math.log10(err) + 4) / (Math.log10(0.2) + 4)));
+      hud(id).style.width = (100 * fill).toFixed(1) + '%';
+      hud(id).className = 'bar-fill ' + (err !== null && err > 0.05 ? 'bad' : err !== null && err > 0.01 ? 'mid' : 'good');
+    };
+    const pct = (v) => (100 * v).toFixed(v < 0.001 ? 3 : 2) + ' %';
+    bar('errBar', n === 401 ? null : e);
+    const liveKey = viewKey() + '|' + n, fresh = live.key === liveKey;
+    hud('liveVal').textContent = n === 401 ? 'REFERENCE' : fresh && live.value !== null ? pct(live.value) : '...';
+    bar('liveBar', n === 401 || !fresh ? null : live.value);
+    const measuring = live.job && live.job.key === viewKey();
+    hud('liveNote').textContent = n === 401 ? 'dense 401 is the reference itself'
+      : fresh ? `this view at ${live.size[0]}×${live.size[1]} in your browser (dense ${(live.dense.ms / 1000).toFixed(1)} s)`
+      : measuring ? `rendering dense 401… ${Math.round(100 * live.progress)} %` : 'measuring when the view is still…';
     hud('gpuVal').textContent = S.gpuMs === null ? (timerExt ? '...' : 'n/a') : S.gpuMs.toFixed(2) + ' ms';
     hud('quality').textContent = S.fullQuality ? 'FULL 2×2' : 'PREVIEW 1×1';
     hud('modeTT').classList.toggle('on', S.turntable);
@@ -325,5 +399,5 @@
   hud('glInfo').textContent = gpuName.replace(/^ANGLE \((.*?),\s*(.*?)(\s*\(0x[0-9a-fA-F]+\))?\s*Direct3D.*$/, '$2'); // "ANGLE (vendor, name ...)" -> name
   hud('glInfo').title = gpuName;
   requestAnimationFrame(frame);
-  window.FEATHER_VIEWER = { S, probe, pass }; // for debugging / automated checks
+  window.FEATHER_VIEWER = { S, probe, pass, live }; // for debugging / automated checks
 })();
