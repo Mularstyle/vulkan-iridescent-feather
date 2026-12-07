@@ -9,6 +9,7 @@ Computer Graphics term project exploring the minimum spectral sample count that 
 - Dense CPU reference (`feather-reference`): 401 wavelengths 380-780 nm at 1 nm, double precision, linear sRGB PFM before tone mapping.
 - Vulkan 1.3 fullscreen fragment shader with the same model in float32 for 4/6/8/16/32/50 (and 401) spectral samples; interactive window and offscreen benchmark with GPU timestamp queries and PFM readback.
 - Khronos validation and synchronization validation enabled by default.
+- Interactive web viewer (WebGL2 port of the same shader and spectral samples): **https://mularstyle.github.io/vulkan-iridescent-feather/**
 
 Results are numerical convergence within this model only; nothing is validated against real feathers.
 
@@ -82,6 +83,22 @@ For CPU-only verification on a machine without a desktop Vulkan session, configu
 
 The benchmark renders offscreen (no swapchain, so VSync is not involved) and writes `gpu_timings.json` with GPU, driver, build type, resolution, warm-up and measured frame counts, plus the driver's fragment-shader statistics (register count, local memory) when `VK_KHR_pipeline_executable_properties` is available. Use `--no-validation` for timing and a separate validated run for correctness. The `gpu_cpu_parity` test checks that the shader matches the CPU path at equal sample counts (relative RMSE <= 1e-4). `results/` is git-ignored.
 
+## Web viewer
+
+Live: https://mularstyle.github.io/vulkan-iridescent-feather/ (WebGL2 with `EXT_color_buffer_float`; desktop Chrome, Edge or Firefox). Source in `web/`, published to the `gh-pages` branch.
+
+- The feather is a GLSL ES 3.00 port of `shaders/feather.frag`; the scene header and spectral samples come from `feather-reference --export-basis`, so both renderers use identical numbers. Parity at N = 50, 1920x1080: relative RMSE 0.0045-0.0053 % against the Vulkan `gpu_n50.pfm` for all five materials. The low-poly clearing around it is decoration only.
+- HUD: peak wavelength of the reflectance under the cursor, the Vulkan evaluation's relative RMSE for the chosen N and grid, and a live relative RMSE of the current view (N vs dense 401, linear RGB, ¼ resolution) computed in the browser. Click the feather for its reflectance spectrum with the sample positions.
+- Keys: drag orbit, wheel zoom, 1-5 species, ↑/↓ samples N, G grid, Space light orbit, T turntable, R reset, H hide HUD.
+
+Rebuild the data and check parity locally (serve the repository root, because `verify.html` reads the Vulkan PFMs from `results/`):
+
+```powershell
+.\.venv\Scripts\python.exe scripts\web_data.py      # web/data/basis.js + official.js
+.\.venv\Scripts\python.exe -m http.server 8765      # then open http://localhost:8765/web/verify.html
+git subtree push --prefix web origin gh-pages       # publish after committing web/
+```
+
 ## Generate synthetic inputs
 
 ```powershell
@@ -125,7 +142,7 @@ Dependencies are pinned by commit and archive SHA-256; see [THIRD_PARTY.md](THIR
 - **Assets and data:** the feather is fully procedural (analytic geometry and a seeded hash). No photographs, scans, meshes, textures or assets from games or films are used. No people or personal data are involved.
 - **Research material:** the FeatherLab paper is cited as the research anchor and related work. No FeatherLab code, data, figures or parameter files are copied. Material constants (keratin n = 1.56, melanin n = 1.80 + 0.20i, layer thicknesses) are simplified, round values chosen for this project; they are not fitted to measurements.
 - **Claims:** results show numerical convergence against a dense reference of the same model only. The renders are not validated against real feathers or measured reflectance.
-- **Third-party code:** GLFW (zlib/libpng), vk-bootstrap (MIT) and FLIP via `flip-evaluator` (BSD 3-Clause); versions and hashes are in [THIRD_PARTY.md](THIRD_PARTY.md). The CIE 1931 colour matching functions use the published Wyman-Sloan-Shirley (JCGT 2013) analytic fit, implemented from the paper.
+- **Third-party code:** GLFW (zlib/libpng), vk-bootstrap (MIT), FLIP via `flip-evaluator` (BSD 3-Clause), and in the web viewer three.js (MIT) plus the Press Start 2P and VT323 fonts (OFL); versions and hashes are in [THIRD_PARTY.md](THIRD_PARTY.md). The CIE 1931 colour matching functions use the published Wyman-Sloan-Shirley (JCGT 2013) analytic fit, implemented from the paper.
 - **AI use:** AI coding assistants (ChatGPT/Codex in week 1, Claude Code in the final sprint) wrote large parts of the code and documentation under the author's direction. The author set the scope, reviewed the code and checked every result. Every numerical claim is backed by tests (`ctest`) or by the evaluation scripts in this repository. A detailed AI-use log is part of the technical report.
 - **License:** no public distribution license has been chosen yet; all rights reserved until one is added.
 
@@ -138,7 +155,8 @@ src/core/      deterministic noise and numerical integration
 tools/         synthetic dataset generator
 tests/         CPU, file-output and GPU lifecycle checks
 cmake/         pinned dependencies
-scripts/       Windows build/run environment
+scripts/       Windows build/run environment, evaluation and figure scripts
+web/           WebGL2 viewer (three.js r160 vendored), published to gh-pages
 ```
 
 Local machine notes, AI planning files, environments and generated output stay git-ignored. The project makes numerical-convergence claims only after experiments exist; physical agreement with real feathers is outside the term-project scope.
