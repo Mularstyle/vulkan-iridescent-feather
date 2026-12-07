@@ -97,9 +97,39 @@
       mat.blending = (o.mode || 0) === 0 ? THREE.CustomBlending : THREE.NoBlending;
       this.mesh.material = mat;
       const r = this.renderer, prevTarget = r.getRenderTarget(), prevClear = r.autoClear;
-      r.autoClear = !!o.clear;
       r.setRenderTarget(o.target || null);
-      r.render(this.scene, this.camera);
+      if (o.clear) r.clear();
+      r.autoClear = false;
+      // Split heavy draws into scissor tiles. Browsers run WebGL on top of D3D/GL with a GPU watchdog (Windows TDR,
+      // ~2 s): one fullscreen draw of a dense multilayer spectrum (e.g. 11 interfaces x 401 wavelengths x 2x2
+      // supersamples) can exceed it and the context is lost. Each tile is a separate, flushed draw call; the shader
+      // is unchanged because gl_FragCoord stays window-relative and the viewport stays the full frame.
+      const m = this.data.materials[o.name];
+      const G = u.uGrid.value, layers = m.model === 1 ? Math.max(1, m.layers) : 1;
+      const work = size[0] * size[1] * G * G * o.n * layers;        // ~ wavelength x interface evaluations
+      const BUDGET = 1.5e8;                                          // per draw call (fullscreen airy N=50 is 4e8)
+      const [w, h] = o.target ? [o.target.width, o.target.height] : [r.domElement.width, r.domElement.height];
+      if (o.rect && o.target) { // caller-driven tiling (incremental rendering across frames): one scissored draw
+        o.target.scissor.set(o.rect[0], o.rect[1], o.rect[2], o.rect[3]); o.target.scissorTest = true; r.setRenderTarget(o.target);
+        r.render(this.scene, this.camera);
+        r.getContext().flush();
+        o.target.scissor.set(0, 0, w, h); o.target.scissorTest = false; r.setRenderTarget(o.target);
+      } else if (work <= BUDGET) {
+        r.render(this.scene, this.camera);
+      } else {
+        const tile = Math.max(32, Math.floor(Math.sqrt(BUDGET / (G * G * o.n * layers))));
+        const gl = r.getContext();
+        for (let y = 0; y < h; y += tile) for (let x = 0; x < w; x += tile) {
+          const tw = Math.min(tile, w - x), th = Math.min(tile, h - y);
+          // three.js copies a render target's scissor into GL state only in setRenderTarget(), so re-bind per tile.
+          if (o.target) { o.target.scissor.set(x, y, tw, th); o.target.scissorTest = true; r.setRenderTarget(o.target); }
+          else { r.setScissor(x, y, tw, th); r.setScissorTest(true); }
+          r.render(this.scene, this.camera);
+          gl.flush();
+        }
+        if (o.target) { o.target.scissor.set(0, 0, w, h); o.target.scissorTest = false; r.setRenderTarget(o.target); }
+        else r.setScissorTest(false);
+      }
       r.setRenderTarget(prevTarget);
       r.autoClear = prevClear;
     }
