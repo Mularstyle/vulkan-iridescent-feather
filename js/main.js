@@ -193,7 +193,7 @@
       S.pitch = (47.5 + 22.5 * Math.cos(4 * Math.PI * t)) * DEG;
       touch();
     }
-    if (S.orbit) { if (S.orbitAngle === null) S.orbitAngle = Math.atan2(D.lights[1][2], D.lights[1][0]); S.orbitAngle += 0.6 * dt; touch(); }
+    if (S.orbit) { if (S.orbitAngle === null) S.orbitAngle = Math.atan2(D.lights[1][2], D.lights[1][0]); S.orbitAngle += 1.5 * dt; touch(); } // rad/s; one turn in ~4.2 s
     if (!S.fullQuality && !S.turntable && !S.orbit && now - S.lastInteract > 180) { S.fullQuality = true; S.dirty = true; }
     if (S.dirty) { renderFeather(); probeHud(); updateHud(); }
     else if (S.fullQuality && !S.turntable && !S.orbit && !drag && now - S.lastInteract > 400) updateLive();
