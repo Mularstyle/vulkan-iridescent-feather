@@ -67,9 +67,13 @@
   const N = () => NS[S.nIdx];
 
   // viewer.cpp orbitCamera(): eye = target + (cos p cos y, sin p, cos p sin y) * distance
+  // On screens narrower than 16:9 (portrait phones) the vertical FOV stays fixed, so the horizontal one shrinks:
+  // move the camera back by the aspect ratio so the feather still fits the width. Display only; the official numbers
+  // are the Vulkan run at 1920x1080.
+  const fitK = () => (W && H ? Math.min(3.5, Math.max(1, (16 / 9) / (W / H))) : 1);
   function eye() {
     const c = Math.cos(S.pitch);
-    return new THREE.Vector3(c * Math.cos(S.yaw), Math.sin(S.pitch), c * Math.sin(S.yaw)).multiplyScalar(S.dist).add(def.target);
+    return new THREE.Vector3(c * Math.cos(S.yaw), Math.sin(S.pitch), c * Math.sin(S.yaw)).multiplyScalar(S.dist * fitK()).add(def.target);
   }
   function lights() {
     const L = D.lights.map((l) => l.slice());
@@ -366,10 +370,22 @@
   }
 
   // ---------- input ----------
-  let drag = null;
-  canvas.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, moved: false }; canvas.setPointerCapture(e.pointerId); });
+  let drag = null, pinch = null;
+  const pts = new Map();                                     // active pointers (touch: two fingers = pinch zoom)
+  const spread = () => { const [a, b] = [...pts.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
+  canvas.addEventListener('pointerdown', (e) => {
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* synthetic or already released pointer */ }
+    if (pts.size === 2) { pinch = { d: spread(), dist: S.dist }; drag = null; closeSpectrum(); }
+    else if (pts.size === 1) drag = { x: e.clientX, y: e.clientY, moved: false };
+  });
   canvas.addEventListener('pointermove', (e) => {
-    S.mouse = [e.clientX, e.clientY];
+    if (pts.has(e.pointerId)) pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pinch && pts.size === 2) {
+      S.dist = Math.max(1.8, Math.min(9, pinch.dist * pinch.d / Math.max(1, spread())));
+      touch(); updateHud(); return;
+    }
+    if (e.pointerType !== 'touch') S.mouse = [e.clientX, e.clientY];
     if (drag) {
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
@@ -380,7 +396,14 @@
       }
     } else if (!S.dirty) probeHud();
   });
-  canvas.addEventListener('pointerup', (e) => { if (drag && !drag.moved) openSpectrum(e.clientX, e.clientY); drag = null; });
+  const endPointer = (e) => {
+    pts.delete(e.pointerId);
+    if (pinch) { if (pts.size < 2) pinch = null; drag = null; return; }
+    if (e.type === 'pointerup' && drag && !drag.moved) openSpectrum(e.clientX, e.clientY);
+    drag = null;
+  };
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
   canvas.addEventListener('pointerleave', () => { S.mouse = null; probeHud(true); });
   canvas.addEventListener('wheel', (e) => { e.preventDefault(); S.dist = Math.max(1.8, Math.min(9, S.dist * Math.exp(e.deltaY * 0.0012))); touch(); closeSpectrum(); }, { passive: false });
   window.addEventListener('keydown', (e) => {
